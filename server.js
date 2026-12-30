@@ -34,6 +34,111 @@ function encryptHashData(plaintext) {
   return Buffer.concat([nonce, ciphertext]).toString('base64');
 }
 
+const OFFICIAL_API_BASE = 'https://hjjjjvbn.rlkfus.cn';
+const OFFICIAL_TOKEN_FILE = path.join(__dirname, 'official_token.txt');
+const OFFICIAL_CDN_HOSTS = ['https://mkkhsja.kuqawj.cn', 'https://sgdhsja.kuqawj.cn'];
+const LOCAL_PUBLIC_BASE = 'https://38.76.211.134';
+const OFFICIAL_X_USER_AGENT = 'DevID%3Dhj2_5c931374d8f6d7f0%3BDevType%3Ddada%3A37%3Aid%3DCP2A.260605.016%3BSysType%3Dandroid%3BVer%3D2.0.2%3BBuildID%3Djjwy.cousa.bmwrm';
+const playbackCache = new Map();
+const keyCache = new Map();
+
+function readOfficialToken() {
+  try {
+    return fs.readFileSync(OFFICIAL_TOKEN_FILE, 'utf8').trim();
+  } catch {
+    return '';
+  }
+}
+
+function decryptHashData(data) {
+  const raw = Buffer.from(data, 'base64');
+  const nonce = raw.subarray(0, 12);
+  const ciphertext = raw.subarray(12);
+  const { key, iv } = deriveKeyIv(nonce);
+  const decipher = crypto.createDecipheriv('aes-256-cbc', key, iv);
+  return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+}
+
+async function officialFetch(pathname, useApiHeaders) {
+  const token = readOfficialToken();
+  if (!token) throw new Error('official token missing');
+  const headers = useApiHeaders
+    ? {
+        'user-agent': 'Dart/3.10 (dart:io)',
+        'accept-encoding': 'identity',
+        authorization: token,
+        device: 'android',
+        devicemodel: '24129PN74C',
+        sid: '452c62ef789f4fdd8781f49714425278',
+        'x-api-key': `timestamp=${Math.floor(Date.now() / 1000)};sign=0000000000000000000000000000000000000000;nonce=${crypto.randomUUID()}`,
+        'x-user-agent': OFFICIAL_X_USER_AGENT,
+      }
+    : {
+        'user-agent': 'ExoPlayer',
+        'accept-encoding': 'identity',
+      };
+  const response = await fetch(`${OFFICIAL_API_BASE}${pathname}`, {
+    headers,
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!response.ok) throw new Error(`official HTTP ${response.status}`);
+  return Buffer.from(await response.arrayBuffer());
+}
+
+async function officialApiJson(pathname) {
+  const raw = await officialFetch(pathname, true);
+  const wrapper = JSON.parse(raw.toString('utf8'));
+  const data = wrapper.hash && typeof wrapper.data === 'string'
+    ? JSON.parse(decryptHashData(wrapper.data))
+    : wrapper.data;
+  if (!data) throw new Error('official empty data');
+  return data;
+}
+
+function localPlaybackUrl(videoId) {
+  return `${LOCAL_PUBLIC_BASE}/api/app/vid/h5/m3u8/v/${encodeURIComponent(videoId)}`;
+}
+
+function withLocalPlayback(video) {
+  const url = localPlaybackUrl(video.id);
+  return { ...video, sourceURL: url, h265Url: url, previewURL: url };
+}
+
+function rewriteOfficialPlaylist(text) {
+  let index = 0;
+  const originalKeyLine = text.split(/\r?\n/).find((line) => line.startsWith('#EXT-X-KEY:')) || '';
+  const keyType = originalKeyLine.includes('/m3u8sec') ? 'm3u8sec' : 'sec';
+  const keyUrl = `${LOCAL_PUBLIC_BASE}/api/app/vid/key/${keyType}`;
+  return text.split(/\r?\n/).map((line) => {
+    if (line.startsWith('#EXT-X-KEY:')) {
+      return `#EXT-X-KEY:METHOD=AES-128,URI="${keyUrl}",IV=0x00000000000000000000000000000000`;
+    }
+    if (/^https?:\/\//.test(line)) {
+      try {
+        const parsed = new URL(line);
+        return `${OFFICIAL_CDN_HOSTS[index++ % OFFICIAL_CDN_HOSTS.length]}${parsed.pathname}${parsed.search}`;
+      } catch {
+        return line;
+      }
+    }
+    return line;
+  }).join('\n');
+}
+
+async function getVideoPlaylist(videoId) {
+  const cached = playbackCache.get(videoId);
+  if (cached && cached.expiresAt > Date.now()) return cached.playlist;
+  const info = await officialApiJson(`/api/app/vid/info?videoID=${encodeURIComponent(videoId)}&supportH265=true`);
+  if (!info || !info.sourceURL) throw new Error('official sourceURL missing');
+  const token = readOfficialToken();
+  const playlistUrl = `${OFFICIAL_API_BASE}/api/app/vid/h5/m3u8/${info.sourceURL}?token=${encodeURIComponent(token)}&c=${encodeURIComponent(OFFICIAL_API_BASE)}`;
+  const raw = await officialFetch(playlistUrl.replace(OFFICIAL_API_BASE, ''), false);
+  const playlist = rewriteOfficialPlaylist(raw.toString('utf8'));
+  playbackCache.set(videoId, { playlist, expiresAt: Date.now() + 5 * 60 * 1000 });
+  if (playbackCache.size > 200) playbackCache.delete(playbackCache.keys().next().value);
+  return playlist;
+}
+
 function base64url(value) {
   return Buffer.from(value).toString('base64url');
 }
@@ -187,6 +292,45 @@ function createHttpServer() {
       }
     }
 
+    const keyMatch = pathname.match(/^\/api\/app\/vid\/key\/(sec|m3u8sec)$/);
+    if (keyMatch) {
+      const keyType = keyMatch[1];
+      const cached = keyCache.get(keyType);
+      const sendKey = (key) => {
+        response.writeHead(200, {
+          'content-type': 'application/octet-stream',
+          'content-length': key.length,
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+        });
+        response.end(request.method === 'HEAD' ? undefined : key);
+      };
+      if (cached && cached.expiresAt > Date.now()) {
+        sendKey(cached.key);
+        return;
+      }
+      if (readOfficialToken()) {
+        officialFetch(`/api/app/vid/${keyType}?token=${encodeURIComponent(readOfficialToken())}`, false)
+          .then((key) => {
+            if (key.length !== 16) throw new Error('bad key');
+            keyCache.set(keyType, { key, expiresAt: Date.now() + 5 * 60 * 1000 });
+            sendKey(key);
+          })
+          .catch(() => {
+            if (keyType === 'm3u8sec') {
+              try { sendKey(fs.readFileSync(path.join(__dirname, 'media', 'hls', 'key.bin'))); return; } catch {}
+            }
+            sendJson(request, response, 502, { code: 5020, msg: 'upstream unavailable', data: null });
+          });
+        return;
+      }
+      if (keyType === 'm3u8sec') {
+        try { sendKey(fs.readFileSync(path.join(__dirname, 'media', 'hls', 'key.bin'))); return; } catch {}
+      }
+      sendJson(request, response, 404, { code: 4040, msg: '接口尚未实现', data: null });
+      return;
+    }
+
     if (pathname === '/api/app/vid/m3u8sec') {
       try {
         const key = fs.readFileSync(path.join(__dirname, 'media', 'hls', 'key.bin'));
@@ -206,8 +350,39 @@ function createHttpServer() {
 
     if (pathname === '/api/app/vid/info') {
       const videoID = searchParams.get('videoID');
+      if (videoID && !videoID.startsWith('local-video') && readOfficialToken()) {
+        officialApiJson(`/api/app/vid/info?videoID=${encodeURIComponent(videoID)}&supportH265=true`)
+          .then((video) => {
+            if (!video || !video.id) throw new Error('official video missing');
+            sendJson(request, response, 200, encryptedResponse(withLocalPlayback(video)));
+          })
+          .catch(() => {
+            const fallback = HOME_VIDEOS.find((item) => item.id === videoID) || HOME_VIDEOS[0];
+            sendJson(request, response, 200, encryptedResponse(fallback));
+          });
+        return;
+      }
       const video = HOME_VIDEOS.find((item) => item.id === videoID) || HOME_VIDEOS[0];
       sendJson(request, response, 200, encryptedResponse(video));
+      return;
+    }
+
+    const playbackMatch = pathname.match(/^\/api\/app\/vid\/h5\/m3u8\/v\/([A-Za-z0-9_-]+)$/);
+    if (playbackMatch) {
+      getVideoPlaylist(decodeURIComponent(playbackMatch[1]))
+        .then((playlist) => {
+          const body = Buffer.from(playlist);
+          response.writeHead(200, {
+            'content-type': 'application/vnd.apple.mpegurl',
+            'content-length': body.length,
+            'cache-control': 'no-store',
+            'x-content-type-options': 'nosniff',
+          });
+          response.end(request.method === 'HEAD' ? undefined : body);
+        })
+        .catch(() => {
+          sendJson(request, response, 502, { code: 5020, msg: 'upstream unavailable', data: null });
+        });
       return;
     }
 
@@ -320,6 +495,20 @@ function createHttpServer() {
     }
 
     if (pathname === '/api/app/vid/home/new/list') {
+      if (readOfficialToken()) {
+        const pageSize = Math.min(100, Math.max(1, parseInt(searchParams.get('pageSize') || '30', 10) || 30));
+        const pageNumber = Math.max(1, parseInt(searchParams.get('pageNumber') || '1', 10) || 1);
+        const sortType = Math.max(0, parseInt(searchParams.get('sortType') || '1', 10) || 1);
+        officialApiJson(`/api/app/vid/home/new/list?pageSize=${pageSize}&pageNumber=${pageNumber}&sortType=${sortType}`)
+          .then((data) => {
+            const videos = Array.isArray(data.videos) ? data.videos.filter((item) => item && item.id).map(withLocalPlayback) : [];
+            sendJson(request, response, 200, encryptedResponse({ videos, hasNext: Boolean(data.hasNext) }));
+          })
+          .catch(() => {
+            sendJson(request, response, 200, encryptedResponse({ videos: HOME_VIDEOS, hasNext: false }));
+          });
+        return;
+      }
       sendJson(request, response, 200, encryptedResponse({ videos: HOME_VIDEOS, hasNext: false }));
       return;
     }

@@ -19,9 +19,10 @@
 | GET /api/app/mine/announce/list | 公告列表 | 200 成功，hash:true，空列表 |
 | GET /api/app/content/update-markers | 内容更新标记 | 200 成功，hash:true，空模块标记 |
 | GET /api/app/ping/checkMessageTip | 消息提示检查 | 200 成功，hash:true，newsTip=false |
-| GET /api/app/vid/home/new/list | 首页最新视频列表 | 200 成功，hash:true，3 条本地占位视频 |
-| GET /api/app/vid/info | 视频详情 | 200 成功，hash:true，按 videoID 返回本地占位视频 |
-| GET /api/app/vid/h5/m3u8/* | HLS 播放列表 | 200，返回指向官方 CDN 分片的 AES-128 加密播放列表（补全零 IV） |
+| GET /api/app/vid/home/new/list | 首页最新视频列表 | 200 成功，hash:true，实时转发官方分页列表并改写播放地址为本地代理 |
+| GET /api/app/vid/info | 视频详情 | 200 成功，hash:true，按 videoID 实时获取官方详情并改写播放地址 |
+| GET /api/app/vid/h5/m3u8/v/:id | 视频 HLS 播放列表 | 200，按视频实时获取官方完整播放地址，返回指向官方 CDN 分片的 AES-128 播放列表（补全零 IV） |
+| GET /api/app/vid/key/sec、/api/app/vid/key/m3u8sec | HLS 解密密钥 | 200，按播放列表类型实时获取 16 字节密钥 |
 | GET /api/app/vid/m3u8sec | HLS 解密密钥 | 200，返回 16 字节 AES-128 密钥 |
 | GET /media/hls/real0.ts~real2.ts | 本地兜底预览资源 | 200，保留作为播放列表兜底预览 |
 
@@ -29,7 +30,7 @@
 
 ## 未实现
 
-真实短剧内容、正式视频详情/播放授权、支付、用户数据、评论收藏分享、搜索、短剧、社区、我的等接口尚未实现。当前首页展示 3 条本地视频（封面字段留空，不再提供占位封面），点击可进入详情页，由本地 API 下发重写后的官方 CDN 播放列表和密钥，App 播放器直接从官方 CDN 拉取分片并本地 AES-128 解密播放 1209 秒完整视频（480x854 H.264/AAC，HLS 分片），服务器不保存视频分片。CDN sourceList 保持官方 VID/IMAGE 源不变，本地视频使用指向 https://38.76.211.134 的绝对地址，不修改 CDN 配置。客户端的解码逻辑支持 hash:false 时直接读取 data，hash:true 时先用 encryptKey 与响应中的 12 字节 nonce 派生 AES key/iv 做 AES-256-CBC/PKCS7 解密。登录响应结构按官方设备登录样本（129 个字段）构造，标识与令牌为本地生成，IM 外部配置已关闭。
+真实短剧内容、正式视频详情/播放授权、支付、用户数据、评论收藏分享、搜索、短剧、社区、我的等接口尚未实现。当前首页展示 3 条本地视频（封面字段留空，不再提供占位封面），首页列表和详情接口实时从官方获取最新内容（分页覆盖所有视频），点击后由本地 API 下发重写后的官方 CDN 播放列表和对应密钥，App 播放器直接从官方 CDN 拉取分片并本地 AES-128 解密播放完整视频。服务器不保存视频分片，仅保存官方登录令牌 official_token.txt（服务端配置，不提交 Git）、播放列表和密钥文件。CDN sourceList 保持官方 VID/IMAGE 源不变，本地视频使用指向 https://38.76.211.134 的绝对地址，不修改 CDN 配置。客户端的解码逻辑支持 hash:false 时直接读取 data，hash:true 时先用 encryptKey 与响应中的 12 字节 nonce 派生 AES key/iv 做 AES-256-CBC/PKCS7 解密。登录响应结构按官方设备登录样本（129 个字段）构造，标识与令牌为本地生成，IM 外部配置已关闭。
 
 ## 测试与运行
 
