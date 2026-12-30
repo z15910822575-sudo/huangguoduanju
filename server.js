@@ -302,10 +302,9 @@ function keyTypeFromPlaylist(text) {
 function buildPlaylistForAccess(text, info, videoId, uid, mode) {
   const keyType = keyTypeFromPlaylist(text);
   const ticket = signPlaybackTicket(uid, videoId, mode);
-  const keyUrl = `${LOCAL_PUBLIC_BASE}/api/app/vid/key/${keyType}?uid=${uid}&vid=${encodeURIComponent(videoId)}&mode=${mode}&ticket=${ticket}`;
   const originalKeyLine = text.split(/\r?\n/).find((line) => line.startsWith('#EXT-X-KEY:')) || '';
   const ivPart = (originalKeyLine.match(/,IV=0x[0-9a-fA-F]+/) || [''])[0];
-  const keyLine = `#EXT-X-KEY:METHOD=AES-128,URI="${keyUrl}"${ivPart}`;
+  const keyLine = `#EXT-X-KEY:METHOD=AES-128,URI="/api/app/vid/${keyType}"${ivPart}`;
   const lines = text.split(/\r?\n/);
   if (mode === 'preview') {
     const maxSeconds = Math.max(1, Math.min(15, Number(info.freeTime || 15)));
@@ -330,7 +329,7 @@ function buildPlaylistForAccess(text, info, videoId, uid, mode) {
     if (/^https?:\/\//.test(line)) {
       try {
         const parsed = new URL(line);
-        return `${OFFICIAL_CDN_HOSTS[index++ % OFFICIAL_CDN_HOSTS.length]}${parsed.pathname}${parsed.search}`;
+        return `${OFFICIAL_CDN_HOSTS[0]}${parsed.pathname}${parsed.search}`;
       } catch {
         return line;
       }
