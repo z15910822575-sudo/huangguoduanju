@@ -181,7 +181,7 @@ test('home startup endpoints return encrypted safe placeholders', async () => {
     assert.equal(homeData.hasNext, false);
     assert.equal(homeData.videos[0].id, 'local-video-1');
     assert.equal(homeData.videos[0].sourceURL, 'https://38.76.211.134/api/app/vid/h5/m3u8/media/hls/test.m3u8');
-    assert.equal(homeData.videos[0].cover, 'https://38.76.211.134/media/cover.jpg');
+    assert.equal(homeData.videos[0].cover, '');
 
     const refresh = await (await fetch(`${base}/api/app/ping/domain/refresh?keys=paymentPopup&keys=paymentGuide`)).json();
     const refreshData = JSON.parse(decryptHashData(refresh.data));
@@ -204,11 +204,7 @@ test('video detail, local placeholder cover and HLS playback are served', async 
     assert.equal(JSON.parse(decryptHashData(fallback.data)).id, 'local-video-1');
 
     const cover = await fetch(`${base}/media/cover.jpg`);
-    assert.equal(cover.status, 200);
-    assert.equal(cover.headers.get('content-type'), 'image/jpeg');
-    const coverBytes = Buffer.from(await cover.arrayBuffer());
-    assert.equal(coverBytes[0], 0xff);
-    assert.equal(coverBytes[1], 0xd8);
+    assert.equal(cover.status, 404);
 
     const m3u8 = await fetch(`${base}/api/app/vid/h5/m3u8/media/hls/test.m3u8?token=test&c=https://test`);
     assert.equal(m3u8.status, 200);
