@@ -43,6 +43,10 @@ const OFFICIAL_CDN_HOSTS = ['https://mkkhsja.kuqawj.cn', 'https://sgdhsja.kuqawj
 const LOCAL_PUBLIC_BASE = 'https://38.76.211.134';
 const OFFICIAL_X_USER_AGENT = 'DevID%3Dhj2_5c931374d8f6d7f0%3BDevType%3Ddada%3A37%3Aid%3DCP2A.260605.016%3BSysType%3Dandroid%3BVer%3D2.0.2%3BBuildID%3Djjwy.cousa.bmwrm';
 const playbackCache = new Map();
+const playbackInfoCache = new Map();
+const playbackInflight = new Map();
+const videoInfoCache = new Map();
+const videoInfoInflight = new Map();
 const keyCache = new Map();
 
 function readOfficialToken() {
@@ -252,6 +256,11 @@ function localPlaybackUrl(videoId) {
 }
 
 function withLocalPlayback(video, uid = DEFAULT_UID) {
+  const sourceURL = typeof video.sourceURL === 'string' ? video.sourceURL : '';
+  if (sourceURL && !sourceURL.startsWith(LOCAL_PUBLIC_BASE)) {
+    playbackInfoCache.set(video.id, { sourceURL, freeTime: video.freeTime });
+    if (playbackInfoCache.size > 300) playbackInfoCache.delete(playbackInfoCache.keys().next().value);
+  }
   const url = localPlaybackUrl(video.id);
   const paid = isVideoUnlocked(uid, video.id);
   const freeTime = Math.max(1, Math.min(15, Number(video.freeTime || 15)));
@@ -336,15 +345,61 @@ function buildPlaylistForAccess(text, info, videoId, uid, mode) {
 async function getVideoPlaylistData(videoId) {
   const cached = playbackCache.get(videoId);
   if (cached && cached.expiresAt > Date.now()) return cached;
-  const info = await officialApiJson(`/api/app/vid/info?videoID=${encodeURIComponent(videoId)}&supportH265=true`);
-  if (!info || !info.sourceURL) throw new Error('official sourceURL missing');
-  const token = readOfficialToken();
-  const playlistUrl = `${OFFICIAL_API_BASE}/api/app/vid/h5/m3u8/${info.sourceURL}?token=${encodeURIComponent(token)}&c=${encodeURIComponent(OFFICIAL_CDN_HOSTS[0])}`;
-  const raw = await officialFetch(playlistUrl.replace(OFFICIAL_API_BASE, ''), false);
-  const data = { raw: raw.toString('utf8'), info, expiresAt: Date.now() + 5 * 60 * 1000 };
-  playbackCache.set(videoId, data);
-  if (playbackCache.size > 200) playbackCache.delete(playbackCache.keys().next().value);
-  return data;
+  const inflight = playbackInflight.get(videoId);
+  if (inflight) return inflight;
+  const task = (async () => {
+    let info = playbackInfoCache.get(videoId);
+    if (!info || !info.sourceURL) {
+      const official = await fetchVideoInfo(videoId);
+      if (!official || !official.sourceURL) throw new Error('official sourceURL missing');
+      info = { sourceURL: official.sourceURL, freeTime: official.freeTime };
+      playbackInfoCache.set(videoId, info);
+      if (playbackInfoCache.size > 300) playbackInfoCache.delete(playbackInfoCache.keys().next().value);
+    }
+    const token = readOfficialToken();
+    const playlistUrl = `${OFFICIAL_API_BASE}/api/app/vid/h5/m3u8/${info.sourceURL}?token=${encodeURIComponent(token)}&c=${encodeURIComponent(OFFICIAL_CDN_HOSTS[0])}`;
+    const raw = await officialFetch(playlistUrl.replace(OFFICIAL_API_BASE, ''), false);
+    const data = { raw: raw.toString('utf8'), info, expiresAt: Date.now() + 5 * 60 * 1000 };
+    playbackCache.set(videoId, data);
+    if (playbackCache.size > 200) playbackCache.delete(playbackCache.keys().next().value);
+    return data;
+  })();
+  playbackInflight.set(videoId, task);
+  try {
+    return await task;
+  } finally {
+    playbackInflight.delete(videoId);
+  }
+}
+
+function prefetchPlaylist(videoId) {
+  if (!videoId || videoId.startsWith('local-video')) return;
+  getVideoPlaylistData(videoId).catch(() => {});
+}
+
+function fetchVideoInfo(videoId) {
+  if (!videoId || videoId.startsWith('local-video')) return Promise.resolve(null);
+  const cached = videoInfoCache.get(videoId);
+  if (cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.data);
+  const inflight = videoInfoInflight.get(videoId);
+  if (inflight) return inflight;
+  const task = officialApiJson(`/api/app/vid/info?videoID=${encodeURIComponent(videoId)}&supportH265=true`)
+    .then((video) => {
+      if (video && video.id) {
+        videoInfoCache.set(videoId, { data: video, expiresAt: Date.now() + 5 * 60 * 1000 });
+        if (videoInfoCache.size > 300) videoInfoCache.delete(videoInfoCache.keys().next().value);
+      }
+      return video;
+    })
+    .finally(() => videoInfoInflight.delete(videoId));
+  videoInfoInflight.set(videoId, task);
+  return task;
+}
+
+function prefetchVideo(videoId) {
+  fetchVideoInfo(videoId)
+    .then(() => prefetchPlaylist(videoId))
+    .catch(() => prefetchPlaylist(videoId));
 }
 
 function base64url(value) {
@@ -624,10 +679,11 @@ function createHttpServer() {
       const videoID = searchParams.get('videoID');
       const uid = Number(searchParams.get('uid') || DEFAULT_UID);
       if (videoID && !videoID.startsWith('local-video') && readOfficialToken()) {
-        officialApiJson(`/api/app/vid/info?videoID=${encodeURIComponent(videoID)}&supportH265=true`)
+        fetchVideoInfo(videoID)
           .then((video) => {
             if (!video || !video.id) throw new Error('official video missing');
             sendJson(request, response, 200, encryptedResponse(withLocalPlayback(video, uid)));
+            prefetchPlaylist(video.id);
           })
           .catch(() => {
             const fallback = HOME_VIDEOS.find((item) => item.id === videoID) || HOME_VIDEOS[0];
@@ -642,10 +698,12 @@ function createHttpServer() {
 
     const playbackMatch = pathname.match(/^\/api\/app\/vid\/(?:h5\/)?m3u8\/v\/([A-Za-z0-9_-]+)$/);
     if (playbackMatch) {
+      const playbackStartedAt = Date.now();
       const videoId = decodeURIComponent(playbackMatch[1]);
       const uid = Number(searchParams.get('uid') || DEFAULT_UID);
       getVideoPlaylistData(videoId)
         .then(({ raw, info }) => {
+          const startedAt = playbackStartedAt;
           let mode = 'preview';
           if (isVideoUnlocked(uid, videoId)) {
             mode = 'full';
@@ -662,6 +720,7 @@ function createHttpServer() {
             'x-hg-access-mode': mode,
           });
           response.end(request.method === 'HEAD' ? undefined : body);
+          console.log('[m3u8]', videoId, mode, body.length, `${Date.now() - startedAt}ms`);
         })
         .catch(() => {
           sendJson(request, response, 502, { code: 5020, msg: 'upstream unavailable', data: null });
@@ -828,6 +887,7 @@ function createHttpServer() {
           .then((data) => {
             const videos = Array.isArray(data.videos) ? data.videos.filter((item) => item && item.id).map((item) => withLocalPlayback(item, DEFAULT_UID)) : [];
             sendJson(request, response, 200, encryptedResponse({ videos, hasNext: Boolean(data.hasNext) }));
+            videos.slice(0, 2).forEach((item) => prefetchVideo(item.id));
           })
           .catch(() => {
             sendJson(request, response, 200, encryptedResponse({ videos: HOME_VIDEOS, hasNext: false }));
