@@ -162,6 +162,11 @@ function getUser(uid = DEFAULT_UID) {
   if (!user.dramaUnlocks) user.dramaUnlocks = {};
   if (!user.orders) user.orders = [];
   if (!user.transactions) user.transactions = [];
+  if (!user.likes || typeof user.likes !== 'object') user.likes = {};
+  if (!user.collects || typeof user.collects !== 'object') user.collects = {};
+  if (!user.follows || typeof user.follows !== 'object') user.follows = {};
+  if (!Array.isArray(appState.socialPosts)) appState.socialPosts = [];
+  if (!Array.isArray(appState.socialComments)) appState.socialComments = [];
   return user;
 }
 
@@ -351,7 +356,7 @@ function withLocalPlayback(video, uid = DEFAULT_UID) {
   const url = localPlaybackUrl(video.id);
   const paid = isVideoUnlocked(uid, video.id);
   const freeTime = Math.max(1, Math.min(15, Number(video.freeTime || 15)));
-  return {
+  return socialApplyVideo({
     ...video,
     sourceURL: url,
     h265Url: url,
@@ -362,8 +367,421 @@ function withLocalPlayback(video, uid = DEFAULT_UID) {
     freeTime,
     vidStatus: { ...(video.vidStatus || {}), hasPaid: paid },
     watch: { ...(video.watch || {}), isWatch: paid, isFreeWatch: false },
+  }, uid);
+}
+
+function socialUser(uid = DEFAULT_UID) {
+  return getUser(uid);
+}
+
+function socialBodyIds(body) {
+  const ids = [];
+  const add = (v) => {
+    if (v == null) return;
+    if (Array.isArray(v)) { v.forEach(add); return; }
+    if (typeof v === 'object') {
+      for (const key of ['id', 'ID', 'objID', 'objId', 'videoID', 'videoId', 'contentID', 'contentId', 'cmtId']) {
+        if (v[key] != null && typeof v[key] !== 'object' && String(v[key])) add(v[key]);
+      }
+      return;
+    }
+    const text = String(v).trim();
+    if (text) ids.push(text);
+  };
+  if (body && typeof body === 'object') {
+    for (const key of ['objIDs', 'objIds', 'ids', 'videoIDs', 'videoIds']) add(body[key]);
+    if (!ids.length) {
+      for (const key of ['videoID', 'videoId', 'videoID ', 'contentID', 'contentId', 'objID', 'objId', 'postID', 'postId', 'id', 'vid', 'targetID', 'targetId']) add(body[key]);
+    }
+  }
+  return [...new Set(ids)];
+}
+
+function socialBodyId(body) {
+  const ids = socialBodyIds(body);
+  return ids[0] || '';
+}
+
+function socialReadBodyText(request, limit = 2 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    request.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > limit) { reject(new Error('body too large')); request.destroy(); return; }
+      chunks.push(chunk);
+    });
+    request.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    request.on('error', reject);
+  });
+}
+
+function socialParseMultipart(raw, contentType) {
+  const match = String(contentType || '').match(/boundary=([^;]+)/i);
+  if (!match) return {};
+  const boundary = match[1].replace(/^"|"$/g, '');
+  const fields = {};
+  for (const part of raw.split(`--${boundary}`)) {
+    const idx = part.indexOf('\r\n\r\n');
+    if (idx < 0) continue;
+    const head = part.slice(0, idx);
+    const value = part.slice(idx + 4).replace(/\r\n$/, '');
+    const nameMatch = head.match(/name="([^"]+)"/i);
+    if (!nameMatch) continue;
+    if (/filename="/i.test(head)) {
+      const filename = (head.match(/filename="([^"]*)"/i) || [])[1] || '';
+      if (filename && !fields.filename) fields.filename = filename;
+      continue;
+    }
+    fields[nameMatch[1]] = value;
+  }
+  return fields;
+}
+
+function socialReadBodyBuffer(request, limit = 20 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    request.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > limit) { reject(new Error('body too large')); request.destroy(); return; }
+      chunks.push(chunk);
+    });
+    request.on('end', () => resolve(Buffer.concat(chunks)));
+    request.on('error', reject);
+  });
+}
+
+function socialUploadDir() {
+  const dir = STATE_DIR ? path.join(STATE_DIR, 'uploads') : path.join(__dirname, 'media', 'uploads');
+  try { fs.mkdirSync(dir, { recursive: true }); } catch {}
+  return dir;
+}
+
+function socialSaveUpload(raw, contentType) {
+  const match = String(contentType || '').match(/boundary=([^;]+)/i);
+  let fileBuffer = null;
+  let filename = '';
+  let mime = 'application/octet-stream';
+  if (match) {
+    const boundary = Buffer.from(`--${match[1].replace(/^"|"$/g, '')}`);
+    let start = raw.indexOf(boundary);
+    while (start >= 0) {
+      const next = raw.indexOf(boundary, start + boundary.length);
+      if (next < 0) break;
+      const part = raw.subarray(start + boundary.length + 2, next);
+      const headerEnd = part.indexOf(Buffer.from('\r\n\r\n'));
+      if (headerEnd >= 0) {
+        const head = part.subarray(0, headerEnd).toString('utf8');
+        const body = part.subarray(headerEnd + 4, Math.max(headerEnd + 4, part.length - 2));
+        const nameMatch = head.match(/name="([^"]+)"/i);
+        const fileMatch = head.match(/filename="([^"]*)"/i);
+        const typeMatch = head.match(/content-type:\s*([^\r\n]+)/i);
+        if (nameMatch && (fileMatch || nameMatch[1] === 'upload' || nameMatch[1] === 'file' || nameMatch[1] === 'package')) {
+          if (body.length > 0 && (!fileBuffer || nameMatch[1] === 'upload')) {
+            fileBuffer = body;
+            filename = fileMatch ? fileMatch[1] : '';
+            mime = typeMatch ? typeMatch[1].trim() : mime;
+          }
+        }
+      }
+      start = next;
+    }
+  }
+  if (!fileBuffer) fileBuffer = raw;
+  const extMap = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'video/mp4': 'mp4' };
+  let ext = (filename.match(/\.([A-Za-z0-9]+)$/) || [])[1] || extMap[mime] || 'bin';
+  ext = ext.toLowerCase().slice(0, 8);
+  const name = `u${Date.now()}${Math.floor(Math.random() * 1000).toString().padStart(3, '0')}.${ext}`;
+  const dir = socialUploadDir();
+  fs.writeFileSync(path.join(dir, name), fileBuffer);
+  return { name, mime, size: fileBuffer.length, url: `${LOCAL_PUBLIC_BASE}/media/uploads/${name}` };
+}
+
+
+function socialNormalizeList(value) {
+  if (!value) return [];
+  if (Array.isArray(value)) return value.map((v) => (typeof v === 'string' ? v : (v && (v.url || v.src || v.imageUrl || v.path)) || '')).filter(Boolean);
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value);
+      if (Array.isArray(parsed)) return socialNormalizeList(parsed);
+    } catch {}
+    return value.split(/[,\n]/).map((v) => v.trim()).filter(Boolean);
+  }
+  return [];
+}
+
+function socialNormalizeTags(value) {
+  return socialNormalizeList(value);
+}
+
+function socialLocalPost(post) {
+  return (appState.socialPosts || []).find((item) => item && item.id === post);
+}
+
+function socialGetAuthor(uid, fallback) {
+  const user = socialUser(uid);
+  const name = (user.profile && user.profile.name) || fallback || '本地用户';
+  const portrait = (user.profile && user.profile.portrait) || '';
+  return { uid: Number(uid), name, portrait };
+}
+
+function socialLocalPostVideo(post, viewerUid = DEFAULT_UID) {
+  const viewer = socialUser(viewerUid);
+  const liked = Boolean(viewer.likes[post.id]);
+  const collected = Boolean(viewer.collects[post.id]);
+  const author = socialGetAuthor(post.uid, post.authorName);
+  const images = Array.isArray(post.images) ? post.images : [];
+  const base = HOME_VIDEOS[0] || {};
+  const followed = Boolean(viewer.follows[String(post.uid)]);
+  const video = {
+    ...base,
+    id: post.id,
+    newsType: post.newsType || 'SP',
+    title: post.title || (post.content || '').slice(0, 24) || '新帖子',
+    content: post.content || '',
+    tags: post.tags || [],
+    sourceURL: post.videoUrl || '',
+    h265Url: post.videoUrl || '',
+    previewURL: post.videoUrl || '',
+    cover: post.cover || images[0] || '',
+    coverThumb: post.cover || images[0] || '',
+    images,
+    imageList: images,
+    picList: images,
+    seriesCover: images,
+    playTime: 0,
+    playCount: Number(post.playCount || 0),
+    likeCount: Number(post.likeCount || 0) + (liked ? 1 : 0),
+    commentCount: Number(post.commentCount || 0),
+    collectCount: Number(post.collectCount || 0) + (collected ? 1 : 0),
+    shareCount: 0,
+    coins: 0,
+    originCoins: 0,
+    status: 1,
+    createdAt: post.createdAt,
+    updatedAt: post.updatedAt || post.createdAt,
+    reviewAt: post.createdAt,
+    publisher: {
+      ...(base.publisher || {}),
+      uid: Number(post.uid),
+      id: String(post.uid),
+      name: author.name,
+      portrait: author.portrait,
+      hasFollowed: followed,
+      follows: Number(author.uid === viewerUid ? (viewer.follows ? Object.keys(viewer.follows).length : 0) : 0),
+    },
+    vidStatus: { ...(base.vidStatus || {}), hasPaid: true, hasLiked: liked, hasCollected: collected, hasDisliked: false },
+    watch: { watchCount: 0, isWatch: true, isFreeWatch: true },
+    isTopping: false,
+    isRecommend: true,
+    isChoosen: true,
+    isFollow: followed,
+    isLiked: liked,
+    isCollected: collected,
+  };
+  return video;
+}
+
+function socialApplyVideo(video, uid = DEFAULT_UID) {
+  if (!video || typeof video !== 'object' || !video.id) return video;
+  const id = String(video.id);
+  const viewer = socialUser(uid);
+  const post = socialLocalPost(id);
+  const liked = Boolean(viewer.likes[id]);
+  const collected = Boolean(viewer.collects[id]);
+  const publisher = video.publisher && typeof video.publisher === 'object' ? video.publisher : null;
+  const publisherUid = publisher && publisher.uid != null ? String(publisher.uid) : '';
+  const followed = publisherUid ? Boolean(viewer.follows[publisherUid]) : Boolean(viewer.follows[id]);
+  video.vidStatus = { ...(video.vidStatus || {}), hasLiked: liked, hasCollected: collected, hasDisliked: Boolean(video.vidStatus && video.vidStatus.hasDisliked) };
+  if (publisher) publisher.hasFollowed = followed;
+  video.isFollow = followed;
+  video.isLiked = liked;
+  video.isCollected = collected;
+  if (post) {
+    video.likeCount = Number(post.likeCount || 0) + (liked ? 1 : 0);
+    video.collectCount = Number(post.collectCount || 0) + (collected ? 1 : 0);
+    video.commentCount = Number(post.commentCount || 0);
+    video.images = Array.isArray(post.images) ? post.images : (video.images || []);
+    video.imageList = video.images;
+    video.picList = video.images;
+  } else {
+    const baseLikes = Number(video.likeCount || 0);
+    const baseCollects = Number(video.collectCount || 0);
+    if (!video._socialBaseLikes) video._socialBaseLikes = baseLikes;
+    if (!video._socialBaseCollects) video._socialBaseCollects = baseCollects;
+    video.likeCount = Number(video._socialBaseLikes) + (liked ? 1 : 0);
+    video.collectCount = Number(video._socialBaseCollects) + (collected ? 1 : 0);
+  }
+  return video;
+}
+
+function socialRewritePayload(value, uid = DEFAULT_UID, depth = 0) {
+  if (!value || depth > 6) return value;
+  if (Array.isArray(value)) {
+    value.forEach((item) => socialRewritePayload(item, uid, depth + 1));
+    return value;
+  }
+  if (typeof value !== 'object') return value;
+  if (typeof value.id === 'string' && (value.vidStatus || value.publisher || value.newsType || value.sourceURL)) {
+    socialApplyVideo(value, uid);
+  }
+  for (const key of Object.keys(value)) {
+    const child = value[key];
+    if (child && typeof child === 'object') socialRewritePayload(child, uid, depth + 1);
+  }
+  return value;
+}
+
+function socialCommentView(item, viewerUid = DEFAULT_UID) {
+  const viewer = socialUser(viewerUid);
+  const liked = Boolean(viewer.likes[item.id]);
+  const replies = (appState.socialComments || []).filter((c) => c && String(c.parentId || '') === String(item.id));
+  return {
+    id: item.id,
+    cmtId: item.id,
+    cid: item.id,
+    commentID: item.id,
+    contentID: item.contentId,
+    contentId: item.contentId,
+    uid: Number(item.uid),
+    name: item.name || '本地用户',
+    portrait: item.portrait || '',
+    content: item.content,
+    text: item.content,
+    likeCount: Number(item.likeCount || 0) + (liked ? 1 : 0),
+    isLike: liked,
+    hasLiked: liked,
+    isAuthor: String(item.uid) === String(viewerUid),
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt || item.createdAt,
+    parentId: item.parentId || '',
+    parentID: item.parentId || '',
+    fstID: item.parentId || '',
+    quoteID: item.parentId || '',
+    quoteType: Number(item.quoteType || 0),
+    quoteImg: item.quoteImg || '',
+    quoteTitle: item.quoteTitle || '',
+    replyCount: replies.length,
+    replyList: replies.map((reply) => socialCommentView(reply, viewerUid)),
+    replies: replies.map((reply) => socialCommentView(reply, viewerUid)),
   };
 }
+
+function socialListComments(contentId, parentId, viewerUid = DEFAULT_UID) {
+  const all = (appState.socialComments || []).filter((c) => c && (!contentId || String(c.contentId || '') === String(contentId)));
+  if (parentId) {
+    const direct = all.filter((c) => String(c.parentId || '') === String(parentId));
+    const childIds = new Set(direct.map((c) => c.id));
+    const nested = all.filter((c) => !childIds.has(c.id) && String(c.parentId || '') && all.some((p) => p.id === String(c.parentId) && String(p.parentId || '') === String(parentId)));
+    return [...direct, ...nested].map((c) => socialCommentView(c, viewerUid));
+  }
+  return all.filter((c) => !c.parentId).map((c) => socialCommentView(c, viewerUid));
+}
+
+function socialRecordComment(uid, body) {
+  const text = String((body && (body.content || body.text || body.comment || body.message || body.msg)) || '').trim();
+  if (!text) return null;
+  const contentId = String((body && (body.contentID || body.contentId || body.videoID || body.videoId || body.id || body.postID || body.postId)) || '');
+  const parentId = String((body && (body.quoteID || body.quoteId || body.parentID || body.parentId || body.replyTo || body.fstID)) || '');
+  const now = new Date().toISOString();
+  const author = socialGetAuthor(uid);
+  const item = {
+    id: `c${Date.now()}${Math.floor(Math.random() * 1000).toString().padStart(3, '0')}`,
+    contentId,
+    parentId,
+    uid: Number(uid),
+    name: author.name,
+    portrait: author.portrait,
+    content: text,
+    quoteType: Number((body && body.quoteType) || 0),
+    quoteImg: String((body && body.quoteImg) || ''),
+    quoteTitle: String((body && body.quoteTitle) || ''),
+    likeCount: 0,
+    createdAt: now,
+    updatedAt: now,
+  };
+  if (!Array.isArray(appState.socialComments)) appState.socialComments = [];
+  appState.socialComments.unshift(item);
+  if (!parentId) {
+    const post = socialLocalPost(contentId);
+    if (post) post.commentCount = Number(post.commentCount || 0) + 1;
+  }
+  saveAppState();
+  return item;
+}
+
+function socialLocalPostCreate(uid, rawBody) {
+  let body = rawBody && typeof rawBody === 'object' ? rawBody : {};
+  if (typeof body.actor === 'string') {
+    try { const actor = JSON.parse(body.actor); if (actor && typeof actor === 'object') body = { ...actor, ...body }; } catch {}
+  }
+  const title = String(body.title || body.name || body.content || body.text || body.desc || '我的帖子').slice(0, 120);
+  const content = String(body.content || body.text || body.desc || body.description || body.summary || '');
+  const images = socialNormalizeList(body.images || body.imageList || body.picList || body.pics || body.coverList);
+  const sourceID = String(body.sourceID || body.sourceId || '');
+  const cover = String(body.cover || body.coverURL || body.coverUrl || body.coverThumb || images[0] || sourceID || '');
+  const tags = socialNormalizeTags(body.tags || body.tagNames || body.tagList || body.tagName);
+  const videoUrl = String(body.videoUrl || body.videoURL || body.sourceURL || body.url || '');
+  const author = socialGetAuthor(uid, body.name);
+  const now = new Date().toISOString();
+  const post = {
+    id: `p${Date.now()}${Math.floor(Math.random() * 1000).toString().padStart(3, '0')}`,
+    uid: Number(uid),
+    title,
+    content,
+    images,
+    cover,
+    tags,
+    videoUrl,
+    newsType: String(body.newsType || (images.length && !videoUrl ? 'IMG' : 'SP')),
+    authorName: author.name,
+    likeCount: 0,
+    collectCount: 0,
+    commentCount: 0,
+    playCount: 0,
+    createdAt: now,
+    updatedAt: now,
+  };
+  if (!Array.isArray(appState.socialPosts)) appState.socialPosts = [];
+  appState.socialPosts.unshift(post);
+  saveAppState();
+  return post;
+}
+
+function socialResolveVideo(videoId, uid = DEFAULT_UID) {
+  const id = String(videoId || '');
+  if (!id) return null;
+  const post = socialLocalPost(id);
+  if (post) return socialLocalPostVideo(post, uid);
+  const cached = videoInfoCache.get(id);
+  if (cached && cached.data) return socialApplyVideo({ ...cached.data }, uid);
+  const cachedPlayback = playbackInfoCache.get(id);
+  if (cachedPlayback) return socialApplyVideo({ ...cachedPlayback }, uid);
+  const home = HOME_VIDEOS.find((item) => item.id === id);
+  if (home) return socialApplyVideo({ ...home }, uid);
+  return socialApplyVideo({ id, title: '已保存内容', cover: '', coverThumb: '', playTime: 0, vidStatus: {} }, uid);
+}
+
+function socialUserView(uid, viewerUid) {
+  const user = socialUser(uid);
+  const viewer = socialUser(viewerUid);
+  const profile = user.profile || {};
+  return {
+    uid: Number(uid),
+    id: String(uid),
+    name: profile.name || '本地用户',
+    portrait: profile.portrait || '',
+    summary: profile.summary || '',
+    sex: profile.sex || 0,
+    fans: Object.values((appState.users || {})).reduce((n, u) => n + (u && u.follows && u.follows[String(uid)] ? 1 : 0), 0),
+    follows: Object.keys(user.follows || {}).length,
+    hasFollowed: Boolean(viewer.follows && viewer.follows[String(uid)]),
+    isFollow: Boolean(viewer.follows && viewer.follows[String(uid)]),
+  };
+}
+
 
 function signPlaybackTicket(uid, videoId, mode) {
   return crypto.createHmac('sha256', KEY_TICKET_SECRET).update(`${uid}:${videoId}:${mode}`).digest('hex').slice(0, 32);
@@ -849,6 +1267,22 @@ function createHttpServer() {
       }
     }
 
+    if (pathname.startsWith('/media/uploads/')) {
+      const fileName = pathname.slice('/media/uploads/'.length);
+      if (/^[A-Za-z0-9_-]+\.(jpg|jpeg|png|webp|gif|mp4|bin)$/i.test(fileName)) {
+        try {
+          const data = fs.readFileSync(path.join(socialUploadDir(), fileName));
+          const ext = fileName.split('.').pop().toLowerCase();
+          const types = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif', mp4: 'video/mp4' };
+          response.writeHead(200, { 'content-type': types[ext] || 'application/octet-stream', 'content-length': data.length, 'cache-control': 'public, max-age=3600', 'x-content-type-options': 'nosniff' });
+          response.end(request.method === 'HEAD' ? undefined : data);
+          return;
+        } catch {}
+      }
+      sendJson(request, response, 404, { code: 4040, msg: '接口尚未实现', data: null });
+      return;
+    }
+
     if (pathname.startsWith('/pay/mock/')) {
       const orderId = pathname.slice('/pay/mock/'.length);
       const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>支付成功</title><style>body{font-family:-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#f7f8fa}.card{background:#fff;border-radius:16px;padding:32px 24px;text-align:center;box-shadow:0 8px 30px rgba(0,0,0,.08)}h1{font-size:22px;margin:0 0 12px;color:#111}p{color:#666;margin:0 0 18px}.id{font-size:12px;color:#aaa;word-break:break-all}</style></head><body><div class="card"><h1>支付成功</h1><p>金币已充值到账，请返回 App 查看余额</p><div class="id">订单号：${orderId.replace(/[^A-Za-z0-9_-]/g, '')}</div></div></body></html>`;
@@ -1003,6 +1437,10 @@ function createHttpServer() {
     if (pathname === '/api/app/vid/info') {
       const videoID = searchParams.get('videoID');
       const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      if (videoID && socialLocalPost(videoID)) {
+        sendJson(request, response, 200, encryptedResponse(socialLocalPostVideo(socialLocalPost(videoID), uid)));
+        return;
+      }
       if (videoID && !videoID.startsWith('local-video') && readOfficialToken()) {
         fetchVideoInfo(videoID)
           .then((video) => {
@@ -1208,6 +1646,7 @@ function createHttpServer() {
 
     if (pathname === '/api/app/vid/home/new/list') {
       if (readOfficialToken()) {
+        const pageUid = Number(searchParams.get('uid') || DEFAULT_UID);
         const pageSize = Math.min(100, Math.max(1, parseInt(searchParams.get('pageSize') || '30', 10) || 30));
         const pageNumber = Math.max(1, parseInt(searchParams.get('pageNumber') || '1', 10) || 1);
         if (!searchParams.has('pageSize')) searchParams.set('pageSize', String(pageSize));
@@ -1215,7 +1654,7 @@ function createHttpServer() {
         const query = searchParams.toString();
         officialApiJson(`/api/app/vid/home/new/list${query ? `?${query}` : ''}`)
           .then((data) => {
-            const videos = Array.isArray(data.videos) ? data.videos.filter((item) => item && item.id).map((item) => withLocalPlayback(item, DEFAULT_UID)) : [];
+            const videos = Array.isArray(data.videos) ? data.videos.filter((item) => item && item.id).map((item) => withLocalPlayback(item, pageUid)) : [];
             sendJson(request, response, 200, encryptedResponse({ videos, hasNext: Boolean(data.hasNext) }));
             videos.slice(0, 2).forEach((item) => prefetchVideo(item.id));
           })
@@ -1340,14 +1779,207 @@ function createHttpServer() {
       return;
     }
 
-    if (pathname === '/api/app/mine/collect/infoList' || pathname === '/api/app/mine/like' || pathname === '/api/app/mine/publish') {
-      sendEncrypted(request, response, { list: [], hasNext: false });
+    if (pathname === '/api/app/comment/list' || pathname === '/api/app/comment/info') {
+      const handleCommentRead = (params) => {
+        const uid = Number(params.uid || searchParams.get('uid') || DEFAULT_UID);
+        const contentId = String(params.contentID || params.contentId || params.videoID || params.videoId || params.postID || params.postId || params.id || '');
+        const fstID = String(params.fstID || params.quoteID || params.quoteId || params.parentID || params.parentId || '');
+        if (pathname === '/api/app/comment/info') {
+          const found = (appState.socialComments || []).find((c) => c && (String(c.id) === fstID || (contentId && String(c.id) === contentId)));
+          if (!found) {
+            const admin = Object.values(appState.users || {}).reduce((acc, u) => acc + (u && u.profile && u.profile.name ? 1 : 0), 0);
+            sendEncrypted(request, response, { list: [], hasNext: false, total: 0, count: 0 });
+            return;
+          }
+          const view = socialCommentView(found, uid);
+          sendEncrypted(request, response, { ...view, comment: view, list: view.replyList || [] });
+          return;
+        }
+        const list = socialListComments(contentId, fstID, uid);
+        sendEncrypted(request, response, { list, hasNext: false, total: list.length, count: list.length });
+      };
+      if (request.method === 'GET' || request.method === 'HEAD') {
+        handleCommentRead(Object.fromEntries(searchParams.entries()));
+      } else {
+        readJsonBody(request).then((body) => handleCommentRead(body || {})).catch(() => sendEncrypted(request, response, { list: [], hasNext: false, total: 0, count: 0 }));
+      }
       return;
     }
 
-    if (pathname === '/api/app/mine/follow' || pathname === '/api/app/mine/collect') {
-      if (request.method === 'GET' || request.method === 'HEAD') { sendEncrypted(request, response, { list: [], hasNext: false }); return; }
-      sendEncrypted(request, response, {});
+    if (pathname === '/api/app/comment/send') {
+      readJsonBody(request).then((body) => {
+        const uid = Number((body && body.uid) || searchParams.get('uid') || DEFAULT_UID);
+        const item = socialRecordComment(uid, body || {});
+        if (!item) {
+          sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: '评论内容不能为空' }));
+          return;
+        }
+        console.log('[comment-send]', uid, item.contentId, item.id);
+        sendJson(request, response, 200, encryptedResponse({ ...socialCommentView(item, uid), success: true, status: 1 }));
+      }).catch(() => sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null }));
+      return;
+    }
+
+    if (pathname === '/api/app/thumbsUp' || pathname === '/api/app/thumbsDown') {
+      readJsonBody(request).then((body) => {
+        const uid = Number((body && body.uid) || searchParams.get('uid') || DEFAULT_UID);
+        const user = socialUser(uid);
+        const ids = socialBodyIds(body || {});
+        if (!ids.length) {
+          const fallbackId = String(searchParams.get('id') || searchParams.get('videoID') || searchParams.get('contentID') || '');
+          if (fallbackId) ids.push(fallbackId);
+        }
+        const on = pathname === '/api/app/thumbsUp';
+        for (const id of ids) {
+          if (on) user.likes[id] = new Date().toISOString();
+          else delete user.likes[id];
+        }
+        if (ids.length) saveAppState();
+        sendJson(request, response, 200, encryptedResponse({ success: true, status: on ? 1 : 0, isLike: on, hasLiked: on, ids }));
+      }).catch(() => sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null }));
+      return;
+    }
+
+    if (pathname === '/api/app/mine/collect/infoList' || pathname === '/api/app/mine/like') {
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      const user = socialUser(uid);
+      const source = pathname === '/api/app/mine/collect/infoList' ? user.collects : user.likes;
+      const ids = Object.keys(source || {});
+      const list = ids.map((id) => socialResolveVideo(id, uid)).filter(Boolean);
+      sendEncrypted(request, response, { list, hasNext: false, total: list.length });
+      return;
+    }
+
+    if (pathname === '/api/app/mine/publish') {
+      const uid = Number((searchParams.get('uid') || DEFAULT_UID));
+      if (request.method === 'GET' || request.method === 'HEAD') {
+        const list = (appState.socialPosts || []).filter((p) => p && String(p.uid) === String(uid)).map((p) => socialLocalPostVideo(p, uid));
+        sendEncrypted(request, response, { list, hasNext: false, total: list.length });
+        return;
+      }
+      socialReadBodyText(request).then((raw) => {
+        let body;
+        try { body = JSON.parse(raw || '{}'); } catch { body = socialParseMultipart(raw, request.headers['content-type']); }
+        const post = socialLocalPostCreate(uid, body || {});
+        console.log('[post-publish]', uid, post.id, post.title);
+        sendJson(request, response, 200, encryptedResponse({ ...socialLocalPostVideo(post, uid), success: true, status: 1, id: post.id }));
+      }).catch(() => sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null }));
+      return;
+    }
+
+    if (pathname === '/api/app/mine/publish/delete') {
+      readJsonBody(request).then((body) => {
+        const uid = Number((body && body.uid) || searchParams.get('uid') || DEFAULT_UID);
+        const id = socialBodyId(body || {}) || String(searchParams.get('id') || '');
+        const before = (appState.socialPosts || []).length;
+        appState.socialPosts = (appState.socialPosts || []).filter((p) => !(p && p.id === id && String(p.uid) === String(uid)));
+        if (appState.socialPosts.length !== before) saveAppState();
+        sendJson(request, response, 200, encryptedResponse({ success: true, status: 1 }));
+      }).catch(() => sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null }));
+      return;
+    }
+
+    if (pathname === '/api/app/mine/collect') {
+      if (request.method === 'GET' || request.method === 'HEAD') {
+        const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+        const user = socialUser(uid);
+        const list = Object.keys(user.collects || {}).map((id) => socialResolveVideo(id, uid)).filter(Boolean);
+        sendEncrypted(request, response, { list, hasNext: false, total: list.length });
+        return;
+      }
+      readJsonBody(request).then((body) => {
+        const uid = Number((body && body.uid) || searchParams.get('uid') || DEFAULT_UID);
+        const user = socialUser(uid);
+        const id = socialBodyId(body || {}) || String(searchParams.get('id') || '');
+        if (!id) { sendEncrypted(request, response, { success: false, status: 0 }); return; }
+        let on = !Boolean(user.collects[id]);
+        const explicit = body && (body.isCollect ?? body.collect ?? body.collected ?? body.status);
+        if (explicit === false || explicit === 0 || explicit === '0' || explicit === 'false') on = false;
+        else if (explicit === true || explicit === 1 || explicit === '1' || explicit === 'true') on = true;
+        if (on) user.collects[id] = new Date().toISOString(); else delete user.collects[id];
+        saveAppState();
+        console.log('[collect]', uid, id, on);
+        sendJson(request, response, 200, encryptedResponse({ success: true, status: on ? 1 : 0, isCollect: on, collected: on, hasCollected: on }));
+      }).catch(() => sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null }));
+      return;
+    }
+
+    if (pathname === '/api/app/mine/follow' || pathname === '/api/app/follow/list') {
+      if (request.method === 'GET' || request.method === 'HEAD') {
+        const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+        const user = socialUser(uid);
+        const list = Object.keys(user.follows || {}).map((id) => socialUserView(id, uid));
+        sendEncrypted(request, response, { list, hasNext: false, total: list.length });
+        return;
+      }
+      readJsonBody(request).then((body) => {
+        const uid = Number((body && body.uid) || searchParams.get('uid') || DEFAULT_UID);
+        const user = socialUser(uid);
+        const target = String((body && (body.followUID || body.followUid || body.targetUID || body.targetUid || body.userID || body.userId || body.targetID || body.targetId)) || '');
+        if (!target) { sendEncrypted(request, response, { success: false, status: 0 }); return; }
+        let on = !Boolean(user.follows[target]);
+        const explicit = body && (body.isFollow ?? body.follow ?? body.hasFollowed ?? body.status);
+        if (explicit === false || explicit === 0 || explicit === '0' || explicit === 'false') on = false;
+        else if (explicit === true || explicit === 1 || explicit === '1' || explicit === 'true') on = true;
+        if (String(target) === String(uid)) on = false;
+        if (on) user.follows[target] = new Date().toISOString(); else delete user.follows[target];
+        saveAppState();
+        console.log('[follow]', uid, target, on);
+        sendJson(request, response, 200, encryptedResponse({ success: true, status: on ? 1 : 0, isFollow: on, hasFollowed: on, followUID: target }));
+      }).catch(() => sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null }));
+      return;
+    }
+
+    if (pathname === '/api/app/follow/dynamics/list') {
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      const user = socialUser(uid);
+      const posts = (appState.socialPosts || []).filter((p) => p && (user.follows[String(p.uid)] || String(p.uid) === String(uid))).map((p) => socialLocalPostVideo(p, uid));
+      sendEncrypted(request, response, { list: posts, vInfos: posts, hasNext: false, totalPages: posts.length ? 1 : 0 });
+      return;
+    }
+
+    if (pathname === '/api/app/vid/uploadStatic') {
+      socialReadBodyBuffer(request).then((raw) => {
+        const saved = socialSaveUpload(raw, request.headers['content-type']);
+        console.log('[upload-static]', saved.name, saved.size);
+        sendJson(request, response, 200, encryptedResponse({ coverImg: saved.url, url: saved.url, path: saved.url, coverThumb: saved.url }));
+      }).catch((err) => {
+        console.log('[upload-static-err]', err && err.message);
+        sendJson(request, response, 200, encryptedResponse({ coverImg: '', url: '', path: '' }));
+      });
+      return;
+    }
+
+    if (pathname === '/api/app/vid/submit') {
+      socialReadBodyText(request).then((raw) => {
+        let body;
+        try { body = JSON.parse(raw || '{}'); } catch { body = socialParseMultipart(raw, request.headers['content-type']); }
+        const uid = Number((body && body.uid) || searchParams.get('uid') || DEFAULT_UID);
+        const post = socialLocalPostCreate(uid, body || {});
+        console.log('[vid-submit]', uid, post.id, post.title);
+        sendJson(request, response, 200, encryptedResponse({ ...socialLocalPostVideo(post, uid), success: true, status: 1, id: post.id }));
+      }).catch(() => sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null }));
+      return;
+    }
+
+    if (pathname === '/api/app/vid/community/recommend') {
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      const localVideos = (appState.socialPosts || []).map((p) => socialLocalPostVideo(p, uid));
+      if (readOfficialToken()) {
+        const forwardParams = new URLSearchParams(searchParams);
+        forwardParams.delete('uid');
+        const query = forwardParams.toString() ? `?${forwardParams.toString()}` : '';
+        officialApiJson(`${pathname}${query}`)
+          .then((data) => {
+            const sourceList = Array.isArray(data && data.list) ? data.list : (Array.isArray(data && data.videos) ? data.videos : (Array.isArray(data && data.vInfos) ? data.vInfos : []));
+            const official = sourceList.filter((v) => v && v.id).map((v) => socialApplyVideo(v, uid));
+            const list = [...localVideos, ...official];
+            sendJson(request, response, 200, encryptedResponse({ ...(data && typeof data === 'object' && !Array.isArray(data) ? data : {}), list, videos: list, vInfos: list, hasNext: Boolean(data && data.hasNext), total: list.length }));
+          })
+          .catch(() => sendJson(request, response, 200, encryptedResponse({ list: localVideos, videos: localVideos, vInfos: localVideos, hasNext: false, total: localVideos.length })));
+        return;
+      }
+      sendJson(request, response, 200, encryptedResponse({ list: localVideos, videos: localVideos, vInfos: localVideos, hasNext: false, total: localVideos.length }));
       return;
     }
 
@@ -1520,7 +2152,13 @@ function createHttpServer() {
     }
 
     if (pathname === '/api/app/userDetail') {
-      sendEncrypted(request, response, buildLoginProfile({}, request));
+      const targetUid = Number(searchParams.get('uid') || searchParams.get('userID') || searchParams.get('id') || DEFAULT_UID);
+      const profile = buildLoginProfile({ uid: targetUid }, request);
+      const viewer = socialUser(DEFAULT_UID);
+      profile.uid = targetUid;
+      profile.isFollow = Boolean(viewer.follows && viewer.follows[String(targetUid)]);
+      profile.hasFollowed = profile.isFollow;
+      sendEncrypted(request, response, profile);
       return;
     }
 
@@ -1618,6 +2256,7 @@ function createHttpServer() {
             if (contentId && !mediaContentCache.has(contentId)) mediaContentCache.set(contentId, data);
           }
           rewriteDramaPayload(data, uid);
+          socialRewritePayload(data, uid);
           sendJson(request, response, 200, encryptedResponse(data));
         })
         .catch(() => {
@@ -1630,6 +2269,8 @@ function createHttpServer() {
       const query = request.url.includes('?') ? request.url.slice(request.url.indexOf('?')) : '';
       officialApiJson(`${pathname}${query}`)
         .then((data) => {
+          const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+          socialRewritePayload(data, uid);
           sendJson(request, response, 200, encryptedResponse(data));
         })
         .catch(() => {
