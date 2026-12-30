@@ -1004,6 +1004,55 @@ function makeLocalToken(payload, secret) {
   return `${header}.${body}.${signature}`;
 }
 
+function getUserProfile(uid) {
+  const user = getUser(uid);
+  if (!user.profile || typeof user.profile !== 'object') user.profile = {};
+  const profile = user.profile;
+  if (typeof profile.name !== 'string' || !profile.name) profile.name = '测试';
+  if (typeof profile.portrait !== 'string') profile.portrait = '';
+  if (typeof profile.summary !== 'string') profile.summary = '';
+  if (typeof profile.gender !== 'string') profile.gender = '';
+  if (typeof profile.region !== 'string') profile.region = '';
+  if (typeof profile.city !== 'string') profile.city = '';
+  if (typeof profile.birthday !== 'string') profile.birthday = '';
+  if (typeof profile.mobile !== 'string') profile.mobile = '';
+  if (typeof profile.email !== 'string') profile.email = '';
+  return profile;
+}
+
+function applyUserProfile(uid, rawBody) {
+  let body = rawBody && typeof rawBody === 'object' ? { ...rawBody } : {};
+  if (body.params && typeof body.params === 'object') body = { ...body.params, ...body };
+  const alias = { name: 'name', nickname: 'name', nickName: 'name', portrait: 'portrait', avatar: 'portrait', avatarUrl: 'portrait', summary: 'summary', slogan: 'summary', sign: 'summary', signature: 'summary', intro: 'summary', gender: 'gender', sex: 'gender', region: 'region', city: 'city', birthday: 'birthday', mobile: 'mobile', phone: 'mobile', email: 'email' };
+  if (body.key && body.value !== undefined && alias[body.key]) body[alias[body.key]] = body.value;
+  const profile = getUserProfile(uid);
+  const pick = (...keys) => {
+    for (const key of keys) if (body[key] !== undefined && body[key] !== null) return body[key];
+    return undefined;
+  };
+  const nameVal = pick('name');
+  if (nameVal !== undefined) {
+    const name = String(nameVal).trim();
+    if (!name) return { ok: false, msg: '昵称不能为空' };
+    profile.name = name.slice(0, 40);
+  }
+  for (const [key, keys, max] of [
+    ['portrait', ['portrait'], 500],
+    ['summary', ['summary'], 150],
+    ['gender', ['gender'], 20],
+    ['region', ['region'], 80],
+    ['city', ['city'], 80],
+    ['birthday', ['birthday'], 40],
+    ['mobile', ['mobile'], 30],
+    ['email', ['email'], 120],
+  ]) {
+    const value = pick(...keys);
+    if (value !== undefined) profile[key] = String(value).trim().slice(0, max);
+  }
+  saveAppState();
+  return { ok: true, profile };
+}
+
 function buildLoginProfile(body, request) {
   const uid = Number((body && body.uid) || DEFAULT_UID);
   const now = new Date();
@@ -1015,6 +1064,10 @@ function buildLoginProfile(body, request) {
   const ver = typeof body.ver === 'string' ? body.ver : '2.0.2';
   const registerIP = String(request.headers['x-forwarded-for'] || request.socket.remoteAddress || '').split(',')[0].trim();
   const puc = Buffer.from(JSON.stringify({ appID: 1, uid })).toString('base64');
+  const localProfile = getUserProfile(uid);
+  const social = getUser(uid);
+  const fansCount = Object.values(appState.users || {}).reduce((n, u) => n + (u && u.follows && u.follows[String(uid)] ? 1 : 0), 0);
+  const worksCount = (appState.socialPosts || []).filter((p) => p && String(p.uid) === String(uid)).length;
   const profile = {
     ...LOGIN_PROFILE_BASE,
     webToken: makeLocalToken({ exp: Math.floor(now.getTime() / 1000) + 7 * 86400, iat: Math.floor(now.getTime() / 1000), uid }, 'hg-drama-local-web'),
@@ -1028,8 +1081,21 @@ function buildLoginProfile(body, request) {
     devType,
     devToken,
     registerIP,
-    name: '测试',
-    portrait: '',
+    name: localProfile.name,
+    portrait: localProfile.portrait,
+    summary: localProfile.summary,
+    gender: localProfile.gender,
+    region: localProfile.region,
+    city: localProfile.city,
+    birthday: localProfile.birthday,
+    mobile: localProfile.mobile,
+    email: localProfile.email,
+    follows: Object.keys(social.follows || {}).length,
+    fans: fansCount,
+    totalWorks: worksCount,
+    collectionCount: Object.keys(social.collects || {}).length,
+    buyVidCount: Object.keys(social.unlocks || {}).length,
+    likeCount: Object.keys(social.likes || {}).length,
     ver,
     lastVer: ver,
     sysType,
@@ -1674,9 +1740,21 @@ function createHttpServer() {
       return;
     }
 
-    if (pathname === '/api/app/mine/info') {
+    if (pathname === '/api/app/mine/info' || pathname === '/api/app/mine/updateUserInfo' || pathname === '/api/app/mine/userInfo') {
       const uid = Number(searchParams.get('uid') || DEFAULT_UID);
-      sendEncrypted(request, response, buildLoginProfile({ uid }, request));
+      if (request.method === 'GET' || request.method === 'HEAD') {
+        sendEncrypted(request, response, buildLoginProfile({ uid }, request));
+        return;
+      }
+      readJsonBody(request).then((body) => {
+        const result = applyUserProfile(uid, body || {});
+        if (!result.ok) {
+          sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: result.msg }));
+          return;
+        }
+        console.log('[profile-update]', uid, JSON.stringify(result.profile));
+        sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, msg: '更新成功', ...result.profile, userInfo: buildLoginProfile({ uid }, request) }));
+      }).catch(() => sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null }));
       return;
     }
 
@@ -1996,7 +2074,27 @@ function createHttpServer() {
       return;
     }
 
-    if (pathname === '/api/app/mine/feedback' || pathname === '/api/app/mine/inviteBind' || pathname === '/api/app/mine/download/use' || pathname === '/api/app/mine/publish/delete' || pathname === '/api/app/mine/mobileBind' || pathname === '/api/app/mine/mobileLoginOnly') {
+    if (pathname === '/api/app/notification/captcha') {
+      request.resume();
+      sendJson(request, response, 200, encryptedResponse({ success: true, status: 1 }));
+      return;
+    }
+
+    if (pathname === '/api/app/mine/mobileBind') {
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      readJsonBody(request).then((body) => {
+        const b = body || {};
+        const mobile = String(b.mobile || b.phone || b.mobilePhone || b.tel || '').trim();
+        if (mobile) {
+          const result = applyUserProfile(uid, { mobile });
+          console.log('[mobile-bind]', uid, result.profile.mobile);
+        }
+        sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, msg: '绑定成功', mobile: getUserProfile(uid).mobile }));
+      }).catch(() => sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, msg: '绑定成功' })));
+      return;
+    }
+
+    if (pathname === '/api/app/mine/feedback' || pathname === '/api/app/mine/inviteBind' || pathname === '/api/app/mine/download/use' || pathname === '/api/app/mine/publish/delete' || pathname === '/api/app/mine/mobileLoginOnly') {
       sendEncrypted(request, response, {});
       return;
     }
@@ -2127,7 +2225,43 @@ function createHttpServer() {
     }
 
     if (pathname === '/api/app/mine/portrait') {
-      sendEncrypted(request, response, { data: [] });
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      if (request.method === 'GET' || request.method === 'HEAD') {
+        const fallback = ['image/gy/8j/hw/la/aa283b9a2c6c443883da2c6dec05c19a.jpeg', 'image/e5/oq/hd/hi/2a120f6ebb44468b92a1f0c55b4a475c.jpeg', 'image/tl/gc/lk/5p/96586678db814f579e6eaf8ef55165bc.jpeg', 'image/hm/21/19/57/e5c625d1a903453e8fc8e3e3575c860b.jpeg', 'image/0v/h7/g1/tb/f3d02445d42e49b7915b843aecfb7c7c.jpeg', 'image/en/fl/su/8w/d7e168beed5c4742be13cf998613d112.jpeg', 'image/25/2q/gh/fd/a122e79c556c40c1a61e4ad55219134f.jpeg', 'image/6h/2k/gs/5x/6fe68e9d41ae4cbda2a5e34e64ba4af9.jpeg'];
+        if (readOfficialToken()) {
+          officialApiJson('/api/app/mine/portrait')
+            .then((data) => {
+              const list = Array.isArray(data) ? data : (Array.isArray(data && data.data) ? data.data : fallback);
+              sendJson(request, response, 200, encryptedResponse({ data: list }));
+            })
+            .catch(() => sendJson(request, response, 200, encryptedResponse({ data: fallback })));
+          return;
+        }
+        sendJson(request, response, 200, encryptedResponse({ data: fallback }));
+        return;
+      }
+      const contentType = String(request.headers['content-type'] || '');
+      const finishUpdate = (portrait) => {
+        const result = applyUserProfile(uid, { portrait });
+        console.log('[portrait-update]', uid, portrait);
+        sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, msg: '更新成功', portrait: result.profile.portrait }));
+      };
+      if (contentType.includes('multipart/form-data') || contentType.includes('application/octet-stream')) {
+        socialReadBodyBuffer(request).then((raw) => {
+          const saved = socialSaveUpload(raw, contentType);
+          finishUpdate(saved.url);
+        }).catch(() => sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: '上传失败' })));
+        return;
+      }
+      readJsonBody(request).then((body) => {
+        const b = body || {};
+        const portrait = String(b.portrait || b.avatar || b.avatarUrl || b.url || b.coverImg || b.value || (b.key === 'portrait' ? b.value : '') || '');
+        if (!portrait) {
+          sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: '头像不能为空' }));
+          return;
+        }
+        finishUpdate(portrait);
+      }).catch(() => sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null }));
       return;
     }
 
