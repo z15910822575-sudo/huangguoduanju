@@ -256,11 +256,6 @@ function localPlaybackUrl(videoId) {
 }
 
 function withLocalPlayback(video, uid = DEFAULT_UID) {
-  const sourceURL = typeof video.sourceURL === 'string' ? video.sourceURL : '';
-  if (sourceURL && !sourceURL.startsWith(LOCAL_PUBLIC_BASE)) {
-    playbackInfoCache.set(video.id, { sourceURL, freeTime: video.freeTime });
-    if (playbackInfoCache.size > 300) playbackInfoCache.delete(playbackInfoCache.keys().next().value);
-  }
   const url = localPlaybackUrl(video.id);
   const paid = isVideoUnlocked(uid, video.id);
   const freeTime = Math.max(1, Math.min(15, Number(video.freeTime || 15)));
@@ -359,6 +354,7 @@ async function getVideoPlaylistData(videoId) {
     const token = readOfficialToken();
     const playlistUrl = `${OFFICIAL_API_BASE}/api/app/vid/h5/m3u8/${info.sourceURL}?token=${encodeURIComponent(token)}&c=${encodeURIComponent(OFFICIAL_CDN_HOSTS[0])}`;
     const raw = await officialFetch(playlistUrl.replace(OFFICIAL_API_BASE, ''), false);
+    console.log('[pl]', videoId, String(info.sourceURL || '').slice(0, 32), raw.length);
     const data = { raw: raw.toString('utf8'), info, expiresAt: Date.now() + 5 * 60 * 1000 };
     playbackCache.set(videoId, data);
     if (playbackCache.size > 200) playbackCache.delete(playbackCache.keys().next().value);
@@ -388,6 +384,10 @@ function fetchVideoInfo(videoId) {
       if (video && video.id) {
         videoInfoCache.set(videoId, { data: video, expiresAt: Date.now() + 5 * 60 * 1000 });
         if (videoInfoCache.size > 300) videoInfoCache.delete(videoInfoCache.keys().next().value);
+        if (typeof video.sourceURL === 'string' && video.sourceURL) {
+          playbackInfoCache.set(videoId, { sourceURL: video.sourceURL, freeTime: video.freeTime });
+          if (playbackInfoCache.size > 300) playbackInfoCache.delete(playbackInfoCache.keys().next().value);
+        }
       }
       return video;
     })
@@ -1025,8 +1025,32 @@ function createHttpServer() {
     }
 
     if (pathname === '/api/app/product/buy') {
-      readJsonBody(request).then(() => {
-        sendJson(request, response, 200, encryptedResponse({ hasPaid: true, unlocked: true }));
+      readJsonBody(request).then((body) => {
+        console.log('[buy]', JSON.stringify(body).slice(0, 300));
+        const uid = Number(searchParams.get('uid') || (body && body.uid) || DEFAULT_UID);
+        let videoId = '';
+        if (body && typeof body === 'object') {
+          for (const key of ['videoID', 'videoId', 'vidID', 'vidId', 'vid']) {
+            const found = findVideoId(body[key]);
+            if (found) { videoId = found; break; }
+          }
+          if (!videoId && typeof body.id === 'string' && (playbackCache.has(body.id) || videoInfoCache.has(body.id))) {
+            videoId = body.id;
+          }
+        }
+        let ok = true;
+        if (videoId) {
+          const cachedInfo = (playbackCache.get(videoId) && playbackCache.get(videoId).info)
+            || (videoInfoCache.get(videoId) && videoInfoCache.get(videoId).data)
+            || {};
+          ok = spendCoinsForVideo(uid, videoId, cachedInfo);
+          if (ok) prefetchPlaylist(videoId);
+        }
+        const user = getUser(uid);
+        sendJson(request, response, 200, encryptedResponse({
+          hasPaid: ok, unlocked: ok, success: ok, status: ok ? 1 : 0, payStatus: ok ? 1 : 0,
+          vidStatus: { hasPaid: ok }, wallet: user.wallet,
+        }));
       }).catch(() => {
         sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null });
       });
