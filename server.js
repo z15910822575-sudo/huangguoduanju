@@ -13,25 +13,7 @@ const DOMAIN_CONFIG = {"ssp":false,"ads":{"adsInfoList":[],"announList":null},"s
 const MODULES_LIST = {"homePage":[],"community":[],"deepWeb":[],"novel":[],"pics":[],"nakedChat":null,"shortPage":null,"aiPlaza":null,"dramaPage":[]};
 
 
-const OFFICIAL_GET_PROXY_PREFIXES = [
-  '/api/app/media/',
-  '/api/app/media_content/',
-  '/api/app/media_bookshelf/',
-  '/api/app/vid/',
-  '/api/app/aiplaza/',
-  '/api/app/tag/',
-  '/api/app/banner/',
-  '/api/app/search/',
-  '/api/app/comment/',
-  '/api/app/follow/',
-  '/api/app/recreation/',
-  '/api/app/official/',
-  '/api/app/video/',
-];
 
-function shouldProxyOfficialGet(pathname) {
-  return OFFICIAL_GET_PROXY_PREFIXES.some((prefix) => pathname === prefix.slice(0, -1) || pathname.startsWith(prefix));
-}
 
 const HOME_VIDEOS = [{"id":"local-video-1","newsType":"SP","title":"测试短剧 第1集","content":"","tags":[],"sourceURL":"https://38.76.211.134/api/app/vid/h5/m3u8/media/hls/full.m3u8","h265Url":"","previewURL":"","playTime":1209,"cover":"","coverThumb":"","seriesCover":[],"playCount":101,"purchaseCount":0,"likeCount":0,"commentCount":0,"shareCount":0,"coins":0,"size":0,"resolution":"","ratio":0,"status":1,"reason":"","freeTime":60,"isHideLocation":false,"freeArea":false,"createdAt":"2026-12-30T18:12:14.002+08:00","reviewAt":"2026-12-30T18:12:14.002+08:00","isTopping":false,"isRecommend":false,"isChoosen":true,"rewarded":"0","originCoins":0,"collectCount":0,"pageViewCount":101,"seedLinkUrl":"","seedSize":0,"seedPlayTime":0,"previewStart":0,"richText":"","timeNodeList":null,"downloadAllow":1,"showType":0,"lsjId":"","showFreeTrialBadge":false,"freeTrialRemaining":1,"canUseFreeTrial":false,"publisher":{"districtCode":"","uid":1000001,"name":"本地作者","gender":"","portrait":"","hasLocked":false,"hasBanned":false,"vipLevel":0,"isVip":false,"rechargeLevel":0,"superUser":false,"activeValue":0,"officialCert":false,"age":0,"follows":0,"fans":0,"totalWorks":3,"summary":"","awards":null,"upTag":"","vipName":"","vipExpireDate":"1970-01-01T08:00:00+08:00","hasFollowed":false},"location":{"id":"","city":"","cover":"","visit":0,"createdAt":"2026-12-30T18:13:14.482+08:00"},"vidStatus":{"hasPaid":false,"todayRank":0,"todayPlayCnt":0,"hasLiked":false,"hasCollected":false},"comment":{"uid":0,"name":"","portrait":"","cid":"","content":"","likeCount":0,"isAuthor":false,"createdAt":"2026-12-30T18:13:14.482+08:00"},"watch":{"watchCount":0,"isWatch":false,"isFreeWatch":false},"happinessPlazaTop":0,"discountAreaPrice":0,"videoTypeId":"","videoTypeName":""},{"id":"local-video-2","newsType":"SP","title":"测试短剧 第2集","content":"","tags":[],"sourceURL":"https://38.76.211.134/api/app/vid/h5/m3u8/media/hls/full.m3u8","h265Url":"","previewURL":"","playTime":1209,"cover":"","coverThumb":"","seriesCover":[],"playCount":102,"purchaseCount":0,"likeCount":0,"commentCount":0,"shareCount":0,"coins":0,"size":0,"resolution":"","ratio":0,"status":1,"reason":"","freeTime":60,"isHideLocation":false,"freeArea":false,"createdAt":"2026-12-30T18:12:14.002+08:00","reviewAt":"2026-12-30T18:12:14.002+08:00","isTopping":false,"isRecommend":false,"isChoosen":true,"rewarded":"0","originCoins":0,"collectCount":0,"pageViewCount":102,"seedLinkUrl":"","seedSize":0,"seedPlayTime":0,"previewStart":0,"richText":"","timeNodeList":null,"downloadAllow":1,"showType":0,"lsjId":"","showFreeTrialBadge":false,"freeTrialRemaining":1,"canUseFreeTrial":false,"publisher":{"districtCode":"","uid":1000001,"name":"本地作者","gender":"","portrait":"","hasLocked":false,"hasBanned":false,"vipLevel":0,"isVip":false,"rechargeLevel":0,"superUser":false,"activeValue":0,"officialCert":false,"age":0,"follows":0,"fans":0,"totalWorks":3,"summary":"","awards":null,"upTag":"","vipName":"","vipExpireDate":"1970-01-01T08:00:00+08:00","hasFollowed":false},"location":{"id":"","city":"","cover":"","visit":0,"createdAt":"2026-12-30T18:13:14.482+08:00"},"vidStatus":{"hasPaid":false,"todayRank":0,"todayPlayCnt":0,"hasLiked":false,"hasCollected":false},"comment":{"uid":0,"name":"","portrait":"","cid":"","content":"","likeCount":0,"isAuthor":false,"createdAt":"2026-12-30T18:13:14.482+08:00"},"watch":{"watchCount":0,"isWatch":false,"isFreeWatch":false},"happinessPlazaTop":0,"discountAreaPrice":0,"videoTypeId":"","videoTypeName":""},{"id":"local-video-3","newsType":"SP","title":"测试短剧 第3集","content":"","tags":[],"sourceURL":"https://38.76.211.134/api/app/vid/h5/m3u8/media/hls/full.m3u8","h265Url":"","previewURL":"","playTime":1209,"cover":"","coverThumb":"","seriesCover":[],"playCount":103,"purchaseCount":0,"likeCount":0,"commentCount":0,"shareCount":0,"coins":0,"size":0,"resolution":"","ratio":0,"status":1,"reason":"","freeTime":60,"isHideLocation":false,"freeArea":false,"createdAt":"2026-12-30T18:12:14.002+08:00","reviewAt":"2026-12-30T18:12:14.002+08:00","isTopping":false,"isRecommend":false,"isChoosen":true,"rewarded":"0","originCoins":0,"collectCount":0,"pageViewCount":103,"seedLinkUrl":"","seedSize":0,"seedPlayTime":0,"previewStart":0,"richText":"","timeNodeList":null,"downloadAllow":1,"showType":0,"lsjId":"","showFreeTrialBadge":false,"freeTrialRemaining":1,"canUseFreeTrial":false,"publisher":{"districtCode":"","uid":1000001,"name":"本地作者","gender":"","portrait":"","hasLocked":false,"hasBanned":false,"vipLevel":0,"isVip":false,"rechargeLevel":0,"superUser":false,"activeValue":0,"officialCert":false,"age":0,"follows":0,"fans":0,"totalWorks":3,"summary":"","awards":null,"upTag":"","vipName":"","vipExpireDate":"1970-01-01T08:00:00+08:00","hasFollowed":false},"location":{"id":"","city":"","cover":"","visit":0,"createdAt":"2026-12-30T18:13:14.482+08:00"},"vidStatus":{"hasPaid":false,"todayRank":0,"todayPlayCnt":0,"hasLiked":false,"hasCollected":false},"comment":{"uid":0,"name":"","portrait":"","cid":"","content":"","likeCount":0,"isAuthor":false,"createdAt":"2026-12-30T18:13:14.482+08:00"},"watch":{"watchCount":0,"isWatch":false,"isFreeWatch":false},"happinessPlazaTop":0,"discountAreaPrice":0,"videoTypeId":"","videoTypeName":""}]
 
@@ -357,7 +339,7 @@ async function getVideoPlaylistData(videoId) {
   const info = await officialApiJson(`/api/app/vid/info?videoID=${encodeURIComponent(videoId)}&supportH265=true`);
   if (!info || !info.sourceURL) throw new Error('official sourceURL missing');
   const token = readOfficialToken();
-  const playlistUrl = `${OFFICIAL_API_BASE}/api/app/vid/h5/m3u8/${info.sourceURL}?token=${encodeURIComponent(token)}&c=${encodeURIComponent(OFFICIAL_API_BASE)}`;
+  const playlistUrl = `${OFFICIAL_API_BASE}/api/app/vid/h5/m3u8/${info.sourceURL}?token=${encodeURIComponent(token)}&c=${encodeURIComponent(OFFICIAL_CDN_HOSTS[0])}`;
   const raw = await officialFetch(playlistUrl.replace(OFFICIAL_API_BASE, ''), false);
   const data = { raw: raw.toString('utf8'), info, expiresAt: Date.now() + 5 * 60 * 1000 };
   playbackCache.set(videoId, data);
@@ -452,6 +434,8 @@ function encryptedResponse(data) {
 }
 
 function sendJson(request, response, status, value) {
+  const logPath = String(request.url || '').split('?')[0];
+  if (logPath.startsWith('/api/app/')) console.log('[appres]', status, value && value.code, logPath);
   const body = Buffer.from(JSON.stringify(value));
   response.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
@@ -514,6 +498,8 @@ function createHttpServer() {
       sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null });
       return;
     }
+
+    if (pathname.startsWith('/api/app/')) console.log('[appreq]', Date.now(), request.method, pathname);
 
     if (pathname.startsWith('/media/hls/')) {
       const fileName = pathname.slice('/media/hls/'.length);
@@ -593,11 +579,7 @@ function createHttpServer() {
       return;
     }
 
-    if (pathname === '/api/app/vid/m3u8sec') {
-      if (readOfficialToken() && !verifyPlaybackTicket(searchParams)) {
-        sendJson(request, response, 403, { code: 4030, msg: 'forbidden', data: null });
-        return;
-      }
+    if (pathname === '/api/app/vid/m3u8sec' || pathname === '/api/app/vid/sec') {
       try {
         const key = fs.readFileSync(path.join(__dirname, 'media', 'hls', 'key.bin'));
         if (key.length !== 16) throw new Error('bad key');
@@ -664,6 +646,32 @@ function createHttpServer() {
     }
 
     if (pathname === '/api/app/vid/h5/m3u8' || pathname.startsWith('/api/app/vid/h5/m3u8/')) {
+      const localTestPath = pathname.startsWith('/api/app/vid/h5/m3u8/media/hls/');
+      if (!localTestPath && pathname !== '/api/app/vid/h5/m3u8') {
+        const rest = pathname.slice('/api/app/vid/h5/m3u8/'.length);
+        if (!/^[A-Za-z0-9._~/-]+\.m3u8$/.test(rest)) {
+          sendJson(request, response, 404, { code: 4040, msg: '接口尚未实现', data: null });
+          return;
+        }
+        const token = readOfficialToken();
+        const qs = new URLSearchParams(searchParams);
+        if (token) qs.set('token', token);
+        qs.set('c', OFFICIAL_CDN_HOSTS[0]);
+        officialFetch(`/api/app/vid/h5/m3u8/${rest}?${qs.toString()}`, false)
+          .then((raw) => {
+            response.writeHead(200, {
+              'content-type': 'application/vnd.apple.mpegurl',
+              'content-length': raw.length,
+              'cache-control': 'no-store',
+              'x-content-type-options': 'nosniff',
+            });
+            response.end(request.method === 'HEAD' ? undefined : raw);
+          })
+          .catch(() => {
+            sendJson(request, response, 502, { code: 5020, msg: 'upstream unavailable', data: null });
+          });
+        return;
+      }
       let playlist;
       try {
         const raw = fs.readFileSync(path.join(__dirname, 'media', 'hls', 'full.m3u8'), 'utf8');
@@ -803,6 +811,24 @@ function createHttpServer() {
       return;
     }
 
+
+    if (pathname === '/api/app/product/advanceStatus') {
+      const fallback = {
+        activityStatus: true, activityPopUp: false, gameActivityPopUp: false, gameActivityStatus: false,
+        balancePayment: false, balanceAmount: 0, status: 0,
+        startTime: '2026-11-06T00:00:00+08:00', endTime: '2027-03-31T00:00:00+08:00', oid: '',
+        privilegeLimit: {
+          hasLimit: false,
+          limit: { coinVideoLimitPerDay: 0, luckyDrawLimitPerDay: 0, aiUndressLimitPerDay: 0, downloadLimitPerDay: 0 },
+          remain: { todayCoinVideoCount: 0, todayLuckyDrawCount: 0, todayAiUndressCount: 0, todayDownloadCount: 0 },
+        },
+      };
+      const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 1800));
+      Promise.race([officialApiJson('/api/app/product/advanceStatus'), timeout])
+        .then((data) => sendEncrypted(request, response, data || fallback))
+        .catch(() => sendEncrypted(request, response, fallback));
+      return;
+    }
 
     if (pathname === '/api/app/mine/info') {
       sendEncrypted(request, response, buildLoginProfile({}, request));
@@ -970,6 +996,39 @@ function createHttpServer() {
       return;
     }
 
+    if (pathname === '/api/app/video/play' && request.method === 'POST') {
+      readJsonBody(request).then(async (body) => {
+        try {
+          const token = readOfficialToken();
+          if (!token) throw new Error('no token');
+          const res = await fetch(`${OFFICIAL_API_BASE}${request.url}`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'accept-encoding': 'identity',
+              authorization: token,
+              device: 'android',
+              devicemodel: '24129PN74C',
+              sid: '452c62ef789f4fdd8781f49714425278',
+              'x-api-key': `timestamp=${Math.floor(Date.now() / 1000)};sign=0000000000000000000000000000000000000000;nonce=${crypto.randomUUID()}`,
+              'x-user-agent': OFFICIAL_X_USER_AGENT,
+            },
+            body: JSON.stringify(body),
+            signal: AbortSignal.timeout(15000),
+          });
+          const wrapper = await res.json();
+          if (wrapper && wrapper.code === 200) {
+            sendJson(request, response, 200, wrapper);
+            return;
+          }
+        } catch {}
+        sendJson(request, response, 200, encryptedResponse({}));
+      }).catch(() => {
+        sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null });
+      });
+      return;
+    }
+
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       request.resume();
       response.setHeader('allow', 'GET, HEAD');
@@ -999,7 +1058,7 @@ function createHttpServer() {
       return;
     }
 
-    if ((request.method === 'GET' || request.method === 'HEAD') && readOfficialToken() && shouldProxyOfficialGet(pathname)) {
+    if ((request.method === 'GET' || request.method === 'HEAD') && readOfficialToken() && pathname.startsWith('/api/app/')) {
       const query = request.url.includes('?') ? request.url.slice(request.url.indexOf('?')) : '';
       officialApiJson(`${pathname}${query}`)
         .then((data) => {
