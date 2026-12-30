@@ -580,9 +580,7 @@ function createHttpServer() {
     }
 
     if (pathname === '/api/app/vid/m3u8sec' || pathname === '/api/app/vid/sec') {
-      try {
-        const key = fs.readFileSync(path.join(__dirname, 'media', 'hls', 'key.bin'));
-        if (key.length !== 16) throw new Error('bad key');
+      const sendKeyBytes = (key) => {
         response.writeHead(200, {
           'content-type': 'application/octet-stream',
           'content-length': key.length,
@@ -590,6 +588,32 @@ function createHttpServer() {
           'x-content-type-options': 'nosniff',
         });
         response.end(request.method === 'HEAD' ? undefined : key);
+      };
+      if (pathname === '/api/app/vid/sec') {
+        const cached = keyCache.get('sec');
+        if (cached && cached.expiresAt > Date.now()) {
+          sendKeyBytes(cached.key);
+          return;
+        }
+        if (readOfficialToken()) {
+          officialFetch(`/api/app/vid/sec?token=${encodeURIComponent(readOfficialToken())}`, false)
+            .then((key) => {
+              if (key.length !== 16) throw new Error('bad key');
+              keyCache.set('sec', { key, expiresAt: Date.now() + 5 * 60 * 1000 });
+              sendKeyBytes(key);
+            })
+            .catch(() => {
+              sendJson(request, response, 502, { code: 5020, msg: 'upstream unavailable', data: null });
+            });
+          return;
+        }
+        sendJson(request, response, 502, { code: 5020, msg: 'upstream unavailable', data: null });
+        return;
+      }
+      try {
+        const key = fs.readFileSync(path.join(__dirname, 'media', 'hls', 'key.bin'));
+        if (key.length !== 16) throw new Error('bad key');
+        sendKeyBytes(key);
       } catch {
         sendJson(request, response, 404, { code: 4040, msg: '接口尚未实现', data: null });
       }
