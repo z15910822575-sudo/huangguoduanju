@@ -748,6 +748,28 @@ function findVipProduct(productID) {
   }
   return null;
 }
+function findProductIdInBody(value, depth = 0) {
+  if (depth > 4 || value == null) return '';
+  if (typeof value === 'string') return findVipProduct(value) ? value : '';
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = findProductIdInBody(item, depth + 1);
+      if (found) return found;
+    }
+    return '';
+  }
+  if (typeof value !== 'object') return '';
+  for (const key of ['productID', 'productId', 'cId', 'goodsId', 'id']) {
+    const v = value[key];
+    if (typeof v === 'string' && findVipProduct(v)) return v;
+  }
+  for (const v of Object.values(value)) {
+    const found = findProductIdInBody(v, depth + 1);
+    if (found) return found;
+  }
+  return '';
+}
+
 function activateVip(uid, product) {
   const vip = getVipState(uid);
   const now = Date.now();
@@ -1233,6 +1255,43 @@ function createHttpServer() {
     if (pathname === '/api/app/mine/recharge' || pathname === '/api/app/mine/topay') {
       readJsonBody(request).then((body) => {
         const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+        const bodyProductId = findProductIdInBody(body);
+        const vipProduct = bodyProductId ? findVipProduct(bodyProductId) : null;
+        console.log('[topay]', pathname, uid, JSON.stringify(body).slice(0, 320));
+        if (vipProduct) {
+          const isPresale = Number(vipProduct.productType) === 21 || vipProduct.productID === PRESALE_PRODUCT_ID;
+          if (isPresale) {
+            const state = getPresaleState(uid);
+            if (state.status < 1) state.status = 1;
+            else if (state.status < 2) state.status = 2;
+            state.balancePayment = true;
+            if (!state.oid) state.oid = `PRESALE${Date.now()}`;
+            state.updatedAt = new Date().toISOString();
+            saveAppState();
+            const orderId = state.oid;
+            const payUrl = `${LOCAL_PUBLIC_BASE}/pay/mock/${orderId}`;
+            console.log('[presale-topay]', uid, state.status, vipProduct.productID);
+            sendJson(request, response, 200, encryptedResponse({
+              hasPaid: true, unlocked: true, success: true, status: 1, payStatus: 1,
+              payType: 'online_pay', orderId, orderNo: orderId, payUrl, url: payUrl, qrCode: '', qrcode: '',
+              advanceStatus: buildPresaleAdvanceStatus(uid), wallet: getUser(uid).wallet,
+            }));
+            return;
+          }
+          const vip = activateVip(uid, vipProduct);
+          const orderId = `VIP${Date.now()}`;
+          const payUrl = `${LOCAL_PUBLIC_BASE}/pay/mock/${orderId}`;
+          const profile = buildLoginProfile({ uid }, request);
+          console.log('[vip-topay]', uid, vipProduct.productID, vip.level, vip.name);
+          sendJson(request, response, 200, encryptedResponse({
+            hasPaid: true, unlocked: true, success: true, status: 1, payStatus: 1,
+            payType: 'online_pay', orderId, orderNo: orderId, payUrl, url: payUrl, qrCode: '', qrcode: '',
+            isVip: true, vipLevel: Number(vip.level || 1), vipName: vip.name,
+            vipExpireDate: new Date(vip.expireAt).toISOString(), vip,
+            userInfo: profile, wallet: getUser(uid).wallet,
+          }));
+          return;
+        }
         const pkg = findRechargePackage(body) || RECHARGE_PACKAGES[0];
         const orderId = `HG${Date.now()}${Math.floor(Math.random() * 1000).toString().padStart(3, '0')}`;
         const order = creditRecharge(uid, pkg, orderId);
@@ -1296,6 +1355,12 @@ function createHttpServer() {
       const uid = Number(searchParams.get('uid') || DEFAULT_UID);
       const user = getUser(uid);
       sendEncrypted(request, response, { list: user.transactions, hasNext: false });
+      return;
+    }
+
+    if (pathname === '/api/app/analytics/events') {
+      request.resume();
+      sendJson(request, response, 200, encryptedResponse({}));
       return;
     }
 
