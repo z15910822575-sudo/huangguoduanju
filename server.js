@@ -95,24 +95,229 @@ async function officialApiJson(pathname) {
   return data;
 }
 
+const VIDEO_PRICE_COINS = 10;
+const DEFAULT_UID = 1000001;
+const KEY_TICKET_SECRET = 'hg-drama-local-play-ticket-v1';
+const STATE_DIR = (process.env.STATE_DIRECTORY || '').split(':')[0];
+const STATE_FILE = STATE_DIR ? path.join(STATE_DIR, 'state.json') : '';
+let appState = loadAppState();
+
+function emptyWallet(uid) {
+  return {
+    id: '000000000000000000000001', uid, amount: 0, freezeAmount: 0, income: 0,
+    incomePot: 0, consumption: 0, money: 0, takeOut: 0, performance: 0, vidIncome: 0,
+    proxyIncome: 0, proxyConsumption: 0, rewardIncome: '0', dedIncome: '0', usdtAmount: 0,
+    waliProxyIncome: 0, nudeChatIncome: '0', fruitCoin: 0, integral: 0, downloadCount: 0,
+    aiUndressFreeTimes: 0,
+  };
+}
+
+function loadAppState() {
+  if (!STATE_FILE) return { users: {} };
+  try {
+    const parsed = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+    return parsed && typeof parsed === 'object' && parsed.users ? parsed : { users: {} };
+  } catch {
+    return { users: {} };
+  }
+}
+
+function saveAppState() {
+  if (!STATE_FILE) return;
+  try {
+    fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
+    const tmp = `${STATE_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(appState));
+    fs.renameSync(tmp, STATE_FILE);
+  } catch {
+    // keep serving in-memory state if disk is unavailable
+  }
+}
+
+function getUser(uid = DEFAULT_UID) {
+  const key = String(uid || DEFAULT_UID);
+  if (!appState.users[key]) {
+    appState.users[key] = {
+      uid: Number(key),
+      wallet: emptyWallet(Number(key)),
+      unlocks: {},
+      orders: [],
+      transactions: [],
+      createdAt: new Date().toISOString(),
+    };
+    saveAppState();
+  }
+  const user = appState.users[key];
+  if (!user.wallet) user.wallet = emptyWallet(Number(key));
+  if (!user.unlocks) user.unlocks = {};
+  if (!user.orders) user.orders = [];
+  if (!user.transactions) user.transactions = [];
+  return user;
+}
+
+function isVideoUnlocked(uid, videoId) {
+  return Boolean(getUser(uid).unlocks[videoId]);
+}
+
+function spendCoinsForVideo(uid, videoId, info = {}) {
+  const user = getUser(uid);
+  if (user.unlocks[videoId]) return true;
+  const price = VIDEO_PRICE_COINS;
+  const wallet = user.wallet;
+  if (Number(wallet.amount || 0) < price) return false;
+  wallet.amount = Number(wallet.amount || 0) - price;
+  wallet.fruitCoin = Math.max(0, Number(wallet.fruitCoin || 0) - price);
+  wallet.consumption = Number(wallet.consumption || 0) + price;
+  const now = new Date().toISOString();
+  user.unlocks[videoId] = {
+    videoId, price, title: info.title || '', cover: info.cover || '',
+    coverThumb: info.coverThumb || '', playTime: Number(info.playTime || 0), unlockedAt: now,
+  };
+  user.transactions.unshift({ type: 'watch', videoId, coins: -price, money: 0, at: now });
+  if (user.transactions.length > 200) user.transactions.length = 200;
+  saveAppState();
+  return true;
+}
+
+function creditRecharge(uid, pkg, orderId) {
+  const user = getUser(uid);
+  const coins = Number(pkg.amount || 0) + Number(pkg.giveGold || 0) + Number(pkg.giveFruitCoin || 0);
+  user.wallet.amount = Number(user.wallet.amount || 0) + coins;
+  user.wallet.fruitCoin = Number(user.wallet.fruitCoin || 0) + coins;
+  const now = new Date().toISOString();
+  const order = {
+    orderId, packageId: pkg.id, packageName: pkg.typeName, coins, money: Number(pkg.money || 0),
+    status: 1, payStatus: 1, createdAt: now,
+  };
+  user.orders.unshift(order);
+  user.transactions.unshift({ type: 'recharge', orderId, packageId: pkg.id, coins, money: Number(pkg.money || 0), at: now });
+  if (user.orders.length > 200) user.orders.length = 200;
+  if (user.transactions.length > 200) user.transactions.length = 200;
+  saveAppState();
+  return order;
+}
+
+const RECHARGE_PACKAGES = [
+  { id: 'local-pkg-6', amount: 60, money: 600, typeName: '6元', couponDesc: '', giveVipDays: 0, louFengUnlockTimes: 0, giveGold: 0, giveFruitCoin: 0 },
+  { id: 'local-pkg-30', amount: 300, money: 3000, typeName: '30元', couponDesc: '', giveVipDays: 0, louFengUnlockTimes: 0, giveGold: 0, giveFruitCoin: 0 },
+  { id: 'local-pkg-50', amount: 500, money: 5000, typeName: '50元', couponDesc: '赠送50金币', giveVipDays: 0, louFengUnlockTimes: 0, giveGold: 50, giveFruitCoin: 0 },
+  { id: 'local-pkg-100', amount: 1000, money: 10000, typeName: '100元', couponDesc: '赠送150金币', giveVipDays: 0, louFengUnlockTimes: 0, giveGold: 150, giveFruitCoin: 0 },
+].map((pkg) => ({
+  ...pkg,
+  rchgType: [{ type: 'alipay', typeName: '模拟支付（立即到账）', typeDesc: '测试充值通道', recommend: true, channel: 'alipay' }],
+}));
+
+function findRechargePackage(value) {
+  const text = (() => { try { return JSON.stringify(value); } catch { return ''; } })();
+  for (const pkg of RECHARGE_PACKAGES) {
+    if (text.includes(pkg.id)) return pkg;
+  }
+  if (value && typeof value === 'object') {
+    for (const key of ['packageId', 'packageID', 'currencyID', 'currencyId', 'productID', 'productId', 'id']) {
+      const val = value[key];
+      if (typeof val === 'string') {
+        const found = RECHARGE_PACKAGES.find((pkg) => pkg.id === val || String(pkg.amount) === val || String(pkg.money) === val);
+        if (found) return found;
+      }
+    }
+    for (const key of ['amount', 'money']) {
+      if (typeof value[key] === 'number') {
+        const found = RECHARGE_PACKAGES.find((pkg) => pkg.amount === value[key] || pkg.money === value[key]);
+        if (found) return found;
+      }
+    }
+  }
+  return null;
+}
+
+function findVideoId(value) {
+  if (typeof value === 'string' && /^[a-f0-9]{24}$/i.test(value)) return value;
+  if (Array.isArray(value)) {
+    for (const item of value) { const found = findVideoId(item); if (found) return found; }
+  } else if (value && typeof value === 'object') {
+    for (const key of ['videoID', 'videoId', 'vidID', 'vidId', 'vid', 'id']) {
+      const found = findVideoId(value[key]);
+      if (found) return found;
+    }
+    for (const item of Object.values(value)) { const found = findVideoId(item); if (found) return found; }
+  }
+  return '';
+}
+
 function localPlaybackUrl(videoId) {
   return `${LOCAL_PUBLIC_BASE}/api/app/vid/h5/m3u8/v/${encodeURIComponent(videoId)}`;
 }
 
-function withLocalPlayback(video) {
+function withLocalPlayback(video, uid = DEFAULT_UID) {
   const url = localPlaybackUrl(video.id);
-  return { ...video, sourceURL: url, h265Url: url, previewURL: url };
+  const paid = isVideoUnlocked(uid, video.id);
+  const freeTime = Math.max(1, Math.min(15, Number(video.freeTime || 15)));
+  return {
+    ...video,
+    sourceURL: url,
+    h265Url: url,
+    previewURL: url,
+    coins: VIDEO_PRICE_COINS,
+    originCoins: VIDEO_PRICE_COINS,
+    discountAreaPrice: 0,
+    freeTime,
+    vidStatus: { ...(video.vidStatus || {}), hasPaid: paid },
+    watch: { ...(video.watch || {}), isWatch: paid, isFreeWatch: false },
+  };
 }
 
-function rewriteOfficialPlaylist(text) {
-  let index = 0;
+function signPlaybackTicket(uid, videoId, mode) {
+  return crypto.createHmac('sha256', KEY_TICKET_SECRET).update(`${uid}:${videoId}:${mode}`).digest('hex').slice(0, 32);
+}
+
+function verifyPlaybackTicket(searchParams) {
+  const uid = Number(searchParams.get('uid') || 0);
+  const videoId = searchParams.get('vid') || '';
+  const mode = searchParams.get('mode') || '';
+  const ticket = searchParams.get('ticket') || '';
+  if (!uid || !videoId || !['full', 'preview'].includes(mode)) return false;
+  const expected = signPlaybackTicket(uid, videoId, mode);
+  if (ticket.length !== expected.length) return false;
+  try {
+    if (!crypto.timingSafeEqual(Buffer.from(ticket), Buffer.from(expected))) return false;
+  } catch {
+    return false;
+  }
+  if (mode === 'full' && !isVideoUnlocked(uid, videoId)) return false;
+  return true;
+}
+
+function keyTypeFromPlaylist(text) {
   const originalKeyLine = text.split(/\r?\n/).find((line) => line.startsWith('#EXT-X-KEY:')) || '';
-  const keyType = originalKeyLine.includes('/m3u8sec') ? 'm3u8sec' : 'sec';
-  const keyUrl = `${LOCAL_PUBLIC_BASE}/api/app/vid/key/${keyType}`;
-  return text.split(/\r?\n/).map((line) => {
-    if (line.startsWith('#EXT-X-KEY:')) {
-      return `#EXT-X-KEY:METHOD=AES-128,URI="${keyUrl}",IV=0x00000000000000000000000000000000`;
+  return originalKeyLine.includes('/m3u8sec') ? 'm3u8sec' : 'sec';
+}
+
+function buildPlaylistForAccess(text, info, videoId, uid, mode) {
+  const keyType = keyTypeFromPlaylist(text);
+  const ticket = signPlaybackTicket(uid, videoId, mode);
+  const keyUrl = `${LOCAL_PUBLIC_BASE}/api/app/vid/key/${keyType}?uid=${uid}&vid=${encodeURIComponent(videoId)}&mode=${mode}&ticket=${ticket}`;
+  const keyLine = `#EXT-X-KEY:METHOD=AES-128,URI="${keyUrl}",IV=0x00000000000000000000000000000000`;
+  const lines = text.split(/\r?\n/);
+  if (mode === 'preview') {
+    const maxSeconds = Math.max(1, Math.min(15, Number(info.freeTime || 15)));
+    const entries = [];
+    let accumulated = 0;
+    let pendingInf = '';
+    for (const line of lines) {
+      if (line.startsWith('#EXTINF:')) {
+        pendingInf = line;
+      } else if (/^https?:\/\//.test(line)) {
+        if (accumulated >= maxSeconds) break;
+        entries.push(pendingInf, line);
+        accumulated += parseFloat(pendingInf.slice(8)) || 0;
+        pendingInf = '';
+      }
     }
+    return ['#EXTM3U', '#EXT-X-VERSION:3', keyLine, '#EXT-X-MEDIA-SEQUENCE:0', '#EXT-X-TARGETDURATION:6', ...entries, '#EXT-X-ENDLIST', ''].join('\n');
+  }
+  let index = 0;
+  return lines.map((line) => {
+    if (line.startsWith('#EXT-X-KEY:')) return keyLine;
     if (/^https?:\/\//.test(line)) {
       try {
         const parsed = new URL(line);
@@ -125,18 +330,18 @@ function rewriteOfficialPlaylist(text) {
   }).join('\n');
 }
 
-async function getVideoPlaylist(videoId) {
+async function getVideoPlaylistData(videoId) {
   const cached = playbackCache.get(videoId);
-  if (cached && cached.expiresAt > Date.now()) return cached.playlist;
+  if (cached && cached.expiresAt > Date.now()) return cached;
   const info = await officialApiJson(`/api/app/vid/info?videoID=${encodeURIComponent(videoId)}&supportH265=true`);
   if (!info || !info.sourceURL) throw new Error('official sourceURL missing');
   const token = readOfficialToken();
   const playlistUrl = `${OFFICIAL_API_BASE}/api/app/vid/h5/m3u8/${info.sourceURL}?token=${encodeURIComponent(token)}&c=${encodeURIComponent(OFFICIAL_API_BASE)}`;
   const raw = await officialFetch(playlistUrl.replace(OFFICIAL_API_BASE, ''), false);
-  const playlist = rewriteOfficialPlaylist(raw.toString('utf8'));
-  playbackCache.set(videoId, { playlist, expiresAt: Date.now() + 5 * 60 * 1000 });
+  const data = { raw: raw.toString('utf8'), info, expiresAt: Date.now() + 5 * 60 * 1000 };
+  playbackCache.set(videoId, data);
   if (playbackCache.size > 200) playbackCache.delete(playbackCache.keys().next().value);
-  return playlist;
+  return data;
 }
 
 function base64url(value) {
@@ -311,8 +516,25 @@ function createHttpServer() {
       }
     }
 
+    if (pathname.startsWith('/pay/mock/')) {
+      const orderId = pathname.slice('/pay/mock/'.length);
+      const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>支付成功</title><style>body{font-family:-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#f7f8fa}.card{background:#fff;border-radius:16px;padding:32px 24px;text-align:center;box-shadow:0 8px 30px rgba(0,0,0,.08)}h1{font-size:22px;margin:0 0 12px;color:#111}p{color:#666;margin:0 0 18px}.id{font-size:12px;color:#aaa;word-break:break-all}</style></head><body><div class="card"><h1>支付成功</h1><p>金币已充值到账，请返回 App 查看余额</p><div class="id">订单号：${orderId.replace(/[^A-Za-z0-9_-]/g, '')}</div></div></body></html>`;
+      const body = Buffer.from(html);
+      response.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'content-length': body.length,
+        'cache-control': 'no-store',
+      });
+      response.end(request.method === 'HEAD' ? undefined : body);
+      return;
+    }
+
     const keyMatch = pathname.match(/^\/api\/app\/vid\/key\/(sec|m3u8sec)$/);
     if (keyMatch) {
+      if (readOfficialToken() && !verifyPlaybackTicket(searchParams)) {
+        sendJson(request, response, 403, { code: 4030, msg: 'forbidden', data: null });
+        return;
+      }
       const keyType = keyMatch[1];
       const cached = keyCache.get(keyType);
       const sendKey = (key) => {
@@ -351,6 +573,10 @@ function createHttpServer() {
     }
 
     if (pathname === '/api/app/vid/m3u8sec') {
+      if (readOfficialToken() && !verifyPlaybackTicket(searchParams)) {
+        sendJson(request, response, 403, { code: 4030, msg: 'forbidden', data: null });
+        return;
+      }
       try {
         const key = fs.readFileSync(path.join(__dirname, 'media', 'hls', 'key.bin'));
         if (key.length !== 16) throw new Error('bad key');
@@ -369,11 +595,12 @@ function createHttpServer() {
 
     if (pathname === '/api/app/vid/info') {
       const videoID = searchParams.get('videoID');
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
       if (videoID && !videoID.startsWith('local-video') && readOfficialToken()) {
         officialApiJson(`/api/app/vid/info?videoID=${encodeURIComponent(videoID)}&supportH265=true`)
           .then((video) => {
             if (!video || !video.id) throw new Error('official video missing');
-            sendJson(request, response, 200, encryptedResponse(withLocalPlayback(video)));
+            sendJson(request, response, 200, encryptedResponse(withLocalPlayback(video, uid)));
           })
           .catch(() => {
             const fallback = HOME_VIDEOS.find((item) => item.id === videoID) || HOME_VIDEOS[0];
@@ -388,14 +615,24 @@ function createHttpServer() {
 
     const playbackMatch = pathname.match(/^\/api\/app\/vid\/h5\/m3u8\/v\/([A-Za-z0-9_-]+)$/);
     if (playbackMatch) {
-      getVideoPlaylist(decodeURIComponent(playbackMatch[1]))
-        .then((playlist) => {
+      const videoId = decodeURIComponent(playbackMatch[1]);
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      getVideoPlaylistData(videoId)
+        .then(({ raw, info }) => {
+          let mode = 'preview';
+          if (isVideoUnlocked(uid, videoId)) {
+            mode = 'full';
+          } else if (spendCoinsForVideo(uid, videoId, info)) {
+            mode = 'full';
+          }
+          const playlist = buildPlaylistForAccess(raw, info, videoId, uid, mode);
           const body = Buffer.from(playlist);
           response.writeHead(200, {
             'content-type': 'application/vnd.apple.mpegurl',
             'content-length': body.length,
             'cache-control': 'no-store',
             'x-content-type-options': 'nosniff',
+            'x-hg-access-mode': mode,
           });
           response.end(request.method === 'HEAD' ? undefined : body);
         })
@@ -520,7 +757,7 @@ function createHttpServer() {
         const sortType = Math.max(0, parseInt(searchParams.get('sortType') || '1', 10) || 1);
         officialApiJson(`/api/app/vid/home/new/list?pageSize=${pageSize}&pageNumber=${pageNumber}&sortType=${sortType}`)
           .then((data) => {
-            const videos = Array.isArray(data.videos) ? data.videos.filter((item) => item && item.id).map(withLocalPlayback) : [];
+            const videos = Array.isArray(data.videos) ? data.videos.filter((item) => item && item.id).map((item) => withLocalPlayback(item, DEFAULT_UID)) : [];
             sendJson(request, response, 200, encryptedResponse({ videos, hasNext: Boolean(data.hasNext) }));
           })
           .catch(() => {
@@ -539,12 +776,53 @@ function createHttpServer() {
     }
 
     if (pathname === '/api/app/mine/wallet') {
-      sendEncrypted(request, response, LOCAL_WALLET);
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      sendEncrypted(request, response, getUser(uid).wallet);
       return;
     }
 
     if (pathname === '/api/app/mine/currencys') {
-      sendEncrypted(request, response, { daichong: LOCAL_DAICHONG, list: [] });
+      sendEncrypted(request, response, { daichong: LOCAL_DAICHONG, list: RECHARGE_PACKAGES });
+      return;
+    }
+
+    if (pathname === '/api/app/mine/recharge' || pathname === '/api/app/mine/topay') {
+      readJsonBody(request).then((body) => {
+        const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+        const pkg = findRechargePackage(body) || RECHARGE_PACKAGES[0];
+        const orderId = `HG${Date.now()}${Math.floor(Math.random() * 1000).toString().padStart(3, '0')}`;
+        const order = creditRecharge(uid, pkg, orderId);
+        const payUrl = `${LOCAL_PUBLIC_BASE}/pay/mock/${orderId}`;
+        if (pathname === '/api/app/mine/recharge') {
+          sendJson(request, response, 200, encryptedResponse({ order, wallet: getUser(uid).wallet }));
+          return;
+        }
+        sendJson(request, response, 200, encryptedResponse({
+          orderId, orderNo: orderId, payUrl, url: payUrl, qrcode: '', payStatus: 1, status: 1,
+          amount: order.coins, coins: order.coins, money: order.money, packageId: pkg.id,
+          order, wallet: getUser(uid).wallet,
+        }));
+      }).catch(() => {
+        sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null });
+      });
+      return;
+    }
+
+    if (pathname === '/api/app/vid/play/consume' || pathname === '/api/app/mine/privilege/consume') {
+      readJsonBody(request).then((body) => {
+        const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+        const videoId = findVideoId(body);
+        let ok = false;
+        if (videoId) {
+          const cached = playbackCache.get(videoId);
+          ok = spendCoinsForVideo(uid, videoId, cached && cached.info ? cached.info : {});
+        }
+        sendJson(request, response, 200, encryptedResponse({
+          hasPaid: ok, unlocked: ok, vidStatus: { hasPaid: ok }, wallet: getUser(uid).wallet,
+        }));
+      }).catch(() => {
+        sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null });
+      });
       return;
     }
 
@@ -559,7 +837,14 @@ function createHttpServer() {
       return;
     }
 
-    if (pathname === '/api/app/mine/transaction' || pathname === '/api/app/mine/topay' || pathname === '/api/app/mine/feedback' || pathname === '/api/app/mine/inviteBind' || pathname === '/api/app/mine/privilege/consume' || pathname === '/api/app/mine/download/use' || pathname === '/api/app/mine/publish/delete' || pathname === '/api/app/mine/mobileBind' || pathname === '/api/app/mine/mobileLoginOnly') {
+    if (pathname === '/api/app/mine/transaction') {
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      const user = getUser(uid);
+      sendEncrypted(request, response, { list: user.transactions, hasNext: false });
+      return;
+    }
+
+    if (pathname === '/api/app/mine/feedback' || pathname === '/api/app/mine/inviteBind' || pathname === '/api/app/mine/download/use' || pathname === '/api/app/mine/publish/delete' || pathname === '/api/app/mine/mobileBind' || pathname === '/api/app/mine/mobileLoginOnly') {
       sendEncrypted(request, response, {});
       return;
     }
@@ -570,12 +855,34 @@ function createHttpServer() {
     }
 
     if (pathname === '/api/app/mine/buyVid') {
-      sendEncrypted(request, response, { list: [], hasNext: false, total: 0 });
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      const user = getUser(uid);
+      const list = Object.values(user.unlocks).map((record) => withLocalPlayback({
+        id: record.videoId, title: record.title || '已购视频', cover: record.cover || '',
+        coverThumb: record.coverThumb || '', playTime: Number(record.playTime || 0),
+        vidStatus: { hasPaid: true },
+      }, uid));
+      sendEncrypted(request, response, { list, hasNext: false, total: list.length });
       return;
     }
 
     if (pathname === '/api/app/mine/zhangdan') {
-      sendEncrypted(request, response, { income: '0.00', expenditure: '0.00', hasNext: false, list: [], haxNextMonth: false, month: 0, year: 0 });
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      const user = getUser(uid);
+      const now = new Date();
+      sendEncrypted(request, response, {
+        income: '0.00', expenditure: (Number(user.wallet.consumption || 0) / 10).toFixed(2),
+        hasNext: false, list: [], haxNextMonth: false, month: now.getMonth() + 1, year: now.getFullYear(),
+      });
+      return;
+    }
+
+    if (pathname === '/api/app/product/buy') {
+      readJsonBody(request).then(() => {
+        sendJson(request, response, 200, encryptedResponse({ hasPaid: true, unlocked: true }));
+      }).catch(() => {
+        sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null });
+      });
       return;
     }
 
