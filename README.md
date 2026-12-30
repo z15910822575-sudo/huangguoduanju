@@ -1,2 +1,28 @@
-# huangguoduanju
-测试
+# 黄果短剧独立 API（第 1 阶段）
+
+本服务与 stzb-mock 游戏 TCP 协议隔离，HTTP 上游仅监听 127.0.0.1:48765，由 Caddy 在 https://38.76.211.134 反向代理。实现使用 Node.js 内置 HTTP 模块，不新增运行时依赖。
+
+## 已实现
+
+| 请求 | 用途 | 响应 |
+| --- | --- | --- |
+| GET /healthz | 服务健康检查 | 服务状态 |
+| GET /ping/domain | 启动时域名配置 | 200 成功，hash:false，空配置列表 |
+| GET /ping/domain/refresh | 刷新域名配置 | 同上 |
+| GET /api/app/ping/check | 应用连通性检查 | 200 成功，hash:true，AES-256-CBC 加密 `{"response":"pong"}` |
+| POST /api/app/mine/login | 设备登录 | 200 成功，hash:true，返回本地测试用户资料（uid=1000001） |
+| GET /api/app/ping/domain | 应用域名与远程配置 | 200 成功，hash:true，本地安全空配置（无广告与外部链接） |
+| GET /api/app/ping/domain/refresh | 刷新应用配置 | 同上 |
+| GET /api/app/modules/list/v2 | 首页/频道模块 | 200 成功，hash:true，空模块列表 |
+
+其他路径返回 404，未识别方法返回 405。不记录请求头、查询串或请求体。
+
+## 未实现
+
+内容列表、视频详情、播放授权、支付、用户数据、CDN 资源等尚未实现。客户端登录并获取上述配置后可进入首页框架，但首页数据接口（如 `/api/app/vid/home/new/list`、`/api/app/content/update-markers`、`/api/app/mine/announce/list` 等）仍返回 404。客户端的解码逻辑支持 hash:false 时直接读取 data，hash:true 时先用 encryptKey 与响应中的 12 字节 nonce 派生 AES key/iv 做 AES-256-CBC/PKCS7 解密。登录响应结构按官方设备登录样本（129 个字段）构造，标识与令牌为本地生成，IM 外部配置已关闭。
+
+## 测试与运行
+
+运行 node --test server.test.js。systemd 单元使用临时用户并仅绑定回环地址。TLS 由现有 Caddy 承载，IP 证书通过 ACME shortlived profile 自动申请和续期。Let’s Encrypt 的 IP 证书仅采用约 160 小时的短期 profile，Caddy 配置已单独显式指定该 profile。
+
+接口及代理依据 [Node.js HTTP 文档](https://nodejs.org/api/http.html)、[Caddy reverse_proxy 文档](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy)、[Caddy TLS 文档](https://caddyserver.com/docs/caddyfile/directives/tls) 和 [Let’s Encrypt IP 证书说明](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability)。
