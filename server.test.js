@@ -180,7 +180,7 @@ test('home startup endpoints return encrypted safe placeholders', async () => {
     assert.equal(homeData.videos.length, 3);
     assert.equal(homeData.hasNext, false);
     assert.equal(homeData.videos[0].id, 'local-video-1');
-    assert.equal(homeData.videos[0].sourceURL, 'https://38.76.211.134/api/app/vid/h5/m3u8/media/hls/real.m3u8');
+    assert.equal(homeData.videos[0].sourceURL, 'https://38.76.211.134/api/app/vid/h5/m3u8/media/hls/full.m3u8');
     assert.equal(homeData.videos[0].cover, '');
 
     const refresh = await (await fetch(`${base}/api/app/ping/domain/refresh?keys=paymentPopup&keys=paymentGuide`)).json();
@@ -198,7 +198,7 @@ test('video detail, local placeholder cover and HLS playback are served', async 
     const video = JSON.parse(decryptHashData(info.data));
     assert.equal(video.id, 'local-video-2');
     assert.equal(video.title, '测试短剧 第2集');
-    assert.equal(video.sourceURL, 'https://38.76.211.134/api/app/vid/h5/m3u8/media/hls/real.m3u8');
+    assert.equal(video.sourceURL, 'https://38.76.211.134/api/app/vid/h5/m3u8/media/hls/full.m3u8');
 
     const fallback = await (await fetch(`${base}/api/app/vid/info?videoID=missing`)).json();
     assert.equal(JSON.parse(decryptHashData(fallback.data)).id, 'local-video-1');
@@ -206,10 +206,10 @@ test('video detail, local placeholder cover and HLS playback are served', async 
     const cover = await fetch(`${base}/media/cover.jpg`);
     assert.equal(cover.status, 404);
 
-    const m3u8 = await fetch(`${base}/api/app/vid/h5/m3u8/media/hls/real.m3u8?token=test&c=https://test`);
+    const m3u8 = await fetch(`${base}/api/app/vid/h5/m3u8/media/hls/full.m3u8?token=test&c=https://test`);
     assert.equal(m3u8.status, 200);
     assert.equal(m3u8.headers.get('content-type'), 'application/vnd.apple.mpegurl');
-    assert.match(await m3u8.text(), /real0\.ts/);
+    assert.match(await m3u8.text(), /full000\.ts/);
 
     const ts = await fetch(`${base}/media/hls/real0.ts`);
     assert.equal(ts.status, 200);
