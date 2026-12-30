@@ -1026,7 +1026,6 @@ function createHttpServer() {
 
     if (pathname === '/api/app/product/buy') {
       readJsonBody(request).then((body) => {
-        console.log('[buy]', JSON.stringify(body).slice(0, 300));
         const uid = Number(searchParams.get('uid') || (body && body.uid) || DEFAULT_UID);
         let videoId = '';
         if (body && typeof body === 'object') {
@@ -1034,10 +1033,17 @@ function createHttpServer() {
             const found = findVideoId(body[key]);
             if (found) { videoId = found; break; }
           }
+          if (!videoId && (body.source === 'video_mask' || body.productType === 1)) {
+            for (const key of ['productID', 'productId']) {
+              const found = findVideoId(body[key]);
+              if (found) { videoId = found; break; }
+            }
+          }
           if (!videoId && typeof body.id === 'string' && (playbackCache.has(body.id) || videoInfoCache.has(body.id))) {
             videoId = body.id;
           }
         }
+        console.log('[buy]', videoId || '-', JSON.stringify(body).slice(0, 260));
         let ok = true;
         if (videoId) {
           const cachedInfo = (playbackCache.get(videoId) && playbackCache.get(videoId).info)
