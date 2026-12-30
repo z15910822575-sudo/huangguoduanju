@@ -320,6 +320,7 @@ function buildPlaylistForAccess(text, info, videoId, uid, mode) {
   const plan = parseSegmentPlan(videoId, text);
   const ticket = signPlaybackTicket(uid, videoId, mode);
   const proxyUrl = (index) => `${LOCAL_PUBLIC_BASE}/api/app/vid/seg/${encodeURIComponent(videoId)}/${index}?uid=${uid}&vid=${encodeURIComponent(videoId)}&mode=${mode}&ticket=${ticket}`;
+  const localKeyLine = `#EXT-X-KEY:METHOD=AES-128,URI="/api/app/vid/${plan.keyType}",IV=0x00000000000000000000000000000000`;
   const lines = text.split(/\r?\n/);
   if (mode === 'preview') {
     const maxSeconds = Math.max(1, Math.min(15, Number(info.freeTime || 15)));
@@ -339,13 +340,19 @@ function buildPlaylistForAccess(text, info, videoId, uid, mode) {
       }
     }
     plan.previewCount = index;
-    return ['#EXTM3U', '#EXT-X-VERSION:3', '#EXT-X-MEDIA-SEQUENCE:0', '#EXT-X-TARGETDURATION:6', ...entries, '#EXT-X-ENDLIST', ''].join('\n');
+    return ['#EXTM3U', '#EXT-X-VERSION:3', localKeyLine, '#EXT-X-MEDIA-SEQUENCE:0', '#EXT-X-TARGETDURATION:6', ...entries, '#EXT-X-ENDLIST', ''].join('\n');
   }
   let index = 0;
-  return lines.filter((line) => !line.startsWith('#EXT-X-KEY:')).map((line) => {
+  let keyInjected = false;
+  const output = lines.filter((line) => !line.startsWith('#EXT-X-KEY:')).map((line) => {
     if (/^https?:\/\//.test(line)) return proxyUrl(index++);
+    if (!keyInjected && line.startsWith('#EXTM3U')) {
+      keyInjected = true;
+      return `${line}\n${localKeyLine}`;
+    }
     return line;
   }).join('\n');
+  return keyInjected ? output : `${localKeyLine}\n${output}`;
 }
 
 async function getSegmentKey(keyType) {
@@ -394,16 +401,19 @@ async function getDecryptedSegment(videoId, index) {
     signal: AbortSignal.timeout(20000),
   });
   if (!upstream.ok) throw new Error(`segment HTTP ${upstream.status}`);
-  const encrypted = Buffer.from(await upstream.arrayBuffer());
-  let output = encrypted;
-  if (encrypted.length > 0 && encrypted[0] !== 0x47) {
+  const upstreamData = Buffer.from(await upstream.arrayBuffer());
+  let output = upstreamData;
+  if (upstreamData.length > 0 && upstreamData[0] !== 0x47) {
     const key = await getSegmentKey(plan.keyType);
     const iv = plan.explicitIv ? Buffer.from(plan.explicitIv) : Buffer.alloc(16);
     if (!plan.explicitIv) iv.writeBigUInt64BE(BigInt(plan.mediaSequence + index), 8);
     const decipher = crypto.createDecipheriv('aes-128-cbc', key, iv);
-    output = Buffer.concat([decipher.update(encrypted), decipher.final()]);
+    output = Buffer.concat([decipher.update(upstreamData), decipher.final()]);
     if (output.length === 0 || output[0] !== 0x47) throw new Error('decrypted segment invalid');
   }
+  const playbackKey = await getSegmentKey(plan.keyType);
+  const cipher = crypto.createCipheriv('aes-128-cbc', playbackKey, Buffer.alloc(16));
+  output = Buffer.concat([cipher.update(output), cipher.final()]);
   segmentBufferCache.set(cacheKey, output);
   if (segmentBufferCache.size > 48) segmentBufferCache.delete(segmentBufferCache.keys().next().value);
   return output;
