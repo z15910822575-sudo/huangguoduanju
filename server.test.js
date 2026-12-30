@@ -134,7 +134,10 @@ test('app domain config and modules list return encrypted safe placeholders', as
     assert.equal(domain.hash, true);
     const domainData = JSON.parse(decryptHashData(domain.data));
     assert.deepEqual(domainData.ads, { adsInfoList: [], announList: null });
-    assert.deepEqual(domainData.sourceList, []);
+    assert.equal(domainData.sourceList.length, 2);
+    assert.equal(domainData.sourceList[0].type, 'IMAGE');
+    assert.equal(domainData.sourceList[1].type, 'VID');
+    assert.equal(domainData.sourceList[1].domain[0].url, 'https://38.76.211.134');
     assert.equal(domainData.advanceStatus.activityStatus, false);
     assert.equal(domainData.paymentGuide.enabled, false);
 
@@ -168,12 +171,52 @@ test('home startup endpoints return encrypted safe placeholders', async () => {
     assert.deepEqual(JSON.parse(decryptHashData(tip.data)), { newsTip: false });
 
     const home = await (await fetch(`${base}/api/app/vid/home/new/list?pageSize=30&pageNumber=1&sortType=1`)).json();
-    assert.deepEqual(JSON.parse(decryptHashData(home.data)), { videos: [], hasNext: false });
+    const homeData = JSON.parse(decryptHashData(home.data));
+    assert.equal(homeData.videos.length, 3);
+    assert.equal(homeData.hasNext, false);
+    assert.equal(homeData.videos[0].id, 'local-video-1');
+    assert.equal(homeData.videos[0].sourceURL, 'media/hls/test.m3u8');
+    assert.equal(homeData.videos[0].cover, 'media/cover.jpg');
 
     const refresh = await (await fetch(`${base}/api/app/ping/domain/refresh?keys=paymentPopup&keys=paymentGuide`)).json();
     const refreshData = JSON.parse(decryptHashData(refresh.data));
     assert.equal(refreshData.paymentPopup.paymentStatusPopup, 'new_unpay');
     assert.equal(refreshData.paymentGuide.enabled, false);
+  });
+});
+
+test('video detail, local placeholder cover and HLS playback are served', async () => {
+  await withServer(async (base) => {
+    const info = await (await fetch(`${base}/api/app/vid/info?videoID=local-video-2&supportH265=true`)).json();
+    assert.equal(info.code, 200);
+    assert.equal(info.hash, true);
+    const video = JSON.parse(decryptHashData(info.data));
+    assert.equal(video.id, 'local-video-2');
+    assert.equal(video.title, '测试短剧 第2集');
+    assert.equal(video.sourceURL, 'media/hls/test.m3u8');
+
+    const fallback = await (await fetch(`${base}/api/app/vid/info?videoID=missing`)).json();
+    assert.equal(JSON.parse(decryptHashData(fallback.data)).id, 'local-video-1');
+
+    const cover = await fetch(`${base}/media/cover.jpg`);
+    assert.equal(cover.status, 200);
+    assert.equal(cover.headers.get('content-type'), 'image/jpeg');
+    const coverBytes = Buffer.from(await cover.arrayBuffer());
+    assert.equal(coverBytes[0], 0xff);
+    assert.equal(coverBytes[1], 0xd8);
+
+    const m3u8 = await fetch(`${base}/api/app/vid/h5/m3u8/media/hls/test.m3u8?token=test&c=https://test`);
+    assert.equal(m3u8.status, 200);
+    assert.equal(m3u8.headers.get('content-type'), 'application/vnd.apple.mpegurl');
+    assert.match(await m3u8.text(), /^#EXTM3U/);
+
+    const ts = await fetch(`${base}/media/hls/test0.ts`);
+    assert.equal(ts.status, 200);
+    assert.equal(ts.headers.get('content-type'), 'video/mp2t');
+    assert.ok((await ts.arrayBuffer()).byteLength > 1000);
+
+    const missing = await fetch(`${base}/media/hls/not-found.ts`);
+    assert.equal(missing.status, 404);
   });
 });
 
