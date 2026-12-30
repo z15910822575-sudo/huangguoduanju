@@ -16,6 +16,13 @@
 | GET /api/app/modules/list/v2 | 首页/频道模块 | 200 成功，hash:true，空模块列表 |
 | GET /api/app/vid/user/count | 用户观看计数 | 200 成功，hash:true，本地占位数据 |
 | GET /api/app/video_gold_coin/list | 金币视频列表 | 200 成功，hash:true，空列表 |
+| GET /api/app/mine/info | 个人资料 | 200，hash:true，返回本地用户资料（与登录用户一致） |
+| GET /api/app/mine/wallet | 我的钱包 | 200，hash:true，返回本地钱包信息 |
+| GET /api/app/mine/currencys | 充值套餐 | 200，hash:true，返回空充值套餐列表 |
+| GET /api/app/mine/collect/infoList、/like、/publish | 收藏/点赞/发布列表 | 200，hash:true，返回空列表与 hasNext=false |
+| GET /api/app/mine/follow、/zhangdan、/iIncomes、/buyVid、/portrait | 关注/账单/收益/已购/头像 | 200，hash:true，返回本地空列表或账单结构 |
+| GET /api/app/vip/product | 会员套餐 | 200，hash:true，返回空会员套餐结构 |
+| POST /api/app/mine/feedback、/inviteBind、/collect、/like 等 | 个人中心操作 | 200，hash:true，返回成功空对象 |
 | GET /api/app/mine/announce/list | 公告列表 | 200 成功，hash:true，空列表 |
 | GET /api/app/content/update-markers | 内容更新标记 | 200 成功，hash:true，空模块标记 |
 | GET /api/app/ping/checkMessageTip | 消息提示检查 | 200 成功，hash:true，newsTip=false |

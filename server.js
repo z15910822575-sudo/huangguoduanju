@@ -256,6 +256,25 @@ function domainResponse() {
   return bootstrapResponse([]);
 }
 
+
+const LOCAL_WALLET = {
+  id: '000000000000000000000001', uid: 1000001, amount: 0, freezeAmount: 0, income: 0,
+  incomePot: 0, consumption: 0, money: 0, takeOut: 0, performance: 0, vidIncome: 0,
+  proxyIncome: 0, proxyConsumption: 0, rewardIncome: '0', dedIncome: '0', usdtAmount: 0,
+  waliProxyIncome: 0, nudeChatIncome: '0', fruitCoin: 0, integral: 0, downloadCount: 0,
+  aiUndressFreeTimes: 0,
+};
+const LOCAL_DAICHONG = { isReconnect: false, traders: null, url: '', wsUrl: '', picUrl: '', userInfo: {}, chargeMoney: 0, limit: 0 };
+const LOCAL_VIP_PRODUCT = {
+  experimentId: '', experimentStatus: 'ACTIVE', variant: 'A', skinKey: '',
+  uiConfig: { backgroundImage: '', badgeStyles: [] },
+  list: [], integralList: [], daichong: LOCAL_DAICHONG, isNewUser: false,
+};
+function sendEncrypted(request, response, data) {
+  request.resume();
+  sendJson(request, response, 200, encryptedResponse(data));
+}
+
 function createHttpServer() {
   return http.createServer((request, response) => {
     let pathname;
@@ -510,6 +529,88 @@ function createHttpServer() {
         return;
       }
       sendJson(request, response, 200, encryptedResponse({ videos: HOME_VIDEOS, hasNext: false }));
+      return;
+    }
+
+
+    if (pathname === '/api/app/mine/info') {
+      sendEncrypted(request, response, buildLoginProfile({}, request));
+      return;
+    }
+
+    if (pathname === '/api/app/mine/wallet') {
+      sendEncrypted(request, response, LOCAL_WALLET);
+      return;
+    }
+
+    if (pathname === '/api/app/mine/currencys') {
+      sendEncrypted(request, response, { daichong: LOCAL_DAICHONG, list: [] });
+      return;
+    }
+
+    if (pathname === '/api/app/mine/collect/infoList' || pathname === '/api/app/mine/like' || pathname === '/api/app/mine/publish') {
+      sendEncrypted(request, response, { list: [], hasNext: false });
+      return;
+    }
+
+    if (pathname === '/api/app/mine/follow' || pathname === '/api/app/mine/collect') {
+      if (request.method === 'GET' || request.method === 'HEAD') { sendEncrypted(request, response, { list: [], hasNext: false }); return; }
+      sendEncrypted(request, response, {});
+      return;
+    }
+
+    if (pathname === '/api/app/mine/transaction' || pathname === '/api/app/mine/topay' || pathname === '/api/app/mine/feedback' || pathname === '/api/app/mine/inviteBind' || pathname === '/api/app/mine/privilege/consume' || pathname === '/api/app/mine/download/use' || pathname === '/api/app/mine/publish/delete' || pathname === '/api/app/mine/mobileBind' || pathname === '/api/app/mine/mobileLoginOnly') {
+      sendEncrypted(request, response, {});
+      return;
+    }
+
+    if (pathname === '/api/app/mine/iIncomes') {
+      sendEncrypted(request, response, { hasNext: false, list: [] });
+      return;
+    }
+
+    if (pathname === '/api/app/mine/buyVid') {
+      sendEncrypted(request, response, { list: [], hasNext: false, total: 0 });
+      return;
+    }
+
+    if (pathname === '/api/app/mine/zhangdan') {
+      sendEncrypted(request, response, { income: '0.00', expenditure: '0.00', hasNext: false, list: [], haxNextMonth: false, month: 0, year: 0 });
+      return;
+    }
+
+    if (pathname === '/api/app/mine/portrait') {
+      sendEncrypted(request, response, { data: [] });
+      return;
+    }
+
+    if (pathname === '/api/app/vip/product') {
+      sendEncrypted(request, response, LOCAL_VIP_PRODUCT);
+      return;
+    }
+
+    if (pathname === '/api/app/checkin/claim_vip') {
+      sendEncrypted(request, response, {});
+      return;
+    }
+
+    if (pathname === '/api/app/userinvite/info' || pathname === '/api/app/mine/userinvite/info') {
+      sendEncrypted(request, response, { inviterCode: '', totalInvite: 0, list: [] });
+      return;
+    }
+
+    if (pathname === '/api/app/userinvite/userlist' || pathname === '/api/app/mine/userinvite/userlist') {
+      sendEncrypted(request, response, { list: [], hasNext: false });
+      return;
+    }
+
+    if (pathname === '/api/app/userDetail') {
+      sendEncrypted(request, response, buildLoginProfile({}, request));
+      return;
+    }
+
+    if (pathname.startsWith('/api/app/mine/') && pathname !== '/api/app/mine/login') {
+      sendEncrypted(request, response, {});
       return;
     }
 
