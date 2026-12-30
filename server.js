@@ -193,6 +193,7 @@ function spendCoinsForVideo(uid, videoId, info = {}) {
   user.transactions.unshift({ type: 'watch', videoId, coins: -price, money: 0, at: now });
   if (user.transactions.length > 200) user.transactions.length = 200;
   saveAppState();
+  completeGrowthTask(uid, (task) => task.title.includes('解锁'));
   return true;
 }
 
@@ -238,6 +239,7 @@ function spendCoinsForDrama(uid, contentId, mediaId, info = {}) {
   user.transactions.unshift({ type: 'drama_watch', contentId, mediaId: mediaId || '', coins: -price, money: 0, at: now });
   if (user.transactions.length > 200) user.transactions.length = 200;
   saveAppState();
+  completeGrowthTask(uid, (task) => task.title.includes('解锁'));
   return true;
 }
 
@@ -298,6 +300,7 @@ function creditRecharge(uid, pkg, orderId) {
   if (user.orders.length > 200) user.orders.length = 200;
   if (user.transactions.length > 200) user.transactions.length = 200;
   saveAppState();
+  completeGrowthTask(uid, (task) => task.title.includes('充值'));
   return order;
 }
 
@@ -709,6 +712,7 @@ function socialRecordComment(uid, body) {
     if (post) post.commentCount = Number(post.commentCount || 0) + 1;
   }
   saveAppState();
+  completeGrowthTask(uid, (task) => task.title.includes('评论'));
   return item;
 }
 
@@ -747,6 +751,7 @@ function socialLocalPostCreate(uid, rawBody) {
   if (!Array.isArray(appState.socialPosts)) appState.socialPosts = [];
   appState.socialPosts.unshift(post);
   saveAppState();
+  completeGrowthTask(uid, (task) => task.title.includes('帖子'));
   return post;
 }
 
@@ -1002,6 +1007,219 @@ function makeLocalToken(payload, secret) {
   const body = base64url(JSON.stringify(payload));
   const signature = crypto.createHmac('sha256', secret).update(`${header}.${body}`).digest('base64url');
   return `${header}.${body}.${signature}`;
+}
+
+const LOCAL_INTEGRAL_PRODUCTS = [
+  { id: '650d1cc714c8d6def93eca97', name: '1天VIP', duration: 1, type: 1, desc: '', img: 'cf230705/image/qo/u3/2sj/2jq/7c6c97377dee927472d7be072e59f21c.png', price: 400 },
+  { id: '650d1c7514c8d6def93eca93', name: '7日VIP', duration: 7, type: 1, desc: '', img: 'cf230705/image/1ru/sz/2mz/35/574f76ff948d1bd6ca0f54fd9fcaabca.png', price: 3000 },
+  { id: '6617af77a0a97ae2d34a70f8', name: 'AI脱衣', duration: 10, type: 2, desc: '', img: 'cf230705/image/el/93/318/2du/7416b7980e3e76f3183e7be5cc4191ed.png', price: 1000 },
+  { id: '6617afd6a0a97ae2d34a70fd', name: 'AI科技（5次）', duration: 10, type: 2, desc: '', img: 'cf230705/image/2rv/ju/18n/19k/bf4517d895b9df476c31ec67a34046d2.png', price: 500 },
+  { id: '69845a402e61dcd013e8e253', name: 'AI体验卡1次', duration: 10, type: 2, desc: '', img: 'cf230705/image/2cb/2vs/a0/gv/575db6e40ffffb717d284f60798608f7.png', price: 100 },
+  { id: '69845a7d2e61dcd013e8e255', name: '观影券一张', duration: 10, type: 4, desc: '', img: 'cf230705/image/33w/2ih/3d/2pc/5cf687922f4f9c5ac218e7dfc6333d02.png', price: 200 },
+  { id: '650d1ca514c8d6def93eca95', name: '30天VIP', duration: 30, type: 1, desc: '', img: 'cf230705/image/2ys/jo/277/qu/8f8bb3f6073a3d790f5e4c892c72570e.png', price: 4000 },
+];
+
+const LOCAL_DAILY_TASKS = [
+  { id: '6a38b92237d2f2cb678b8924', title: '红包雨', img: 'cf230705/image/fc/1vb/2l2/qg/f06efe733fc36065cff1e3077e0fe765.png', type: 0, desc: '', link: 'https://dkcv081c425jd.cloudfront.net?id=6b182168f6edbcaa6543f2a2&type=hongbaoRain&inner=1&appId=JHA-4002', countdownType: 1, dailyWindow: true },
+  { id: '68134a95abf672f142d9b71c', title: '每日广告点击+5积分', img: 'cf230705/image/2gf/1qy/co/34l/be91f7331500a4938665a7c3bda31c66.png', type: 0, desc: '每日广告点击+5积分', link: 'https://dnb7nz40ho1tl.cloudfront.net/?dc=Y291', countdownType: 0 },
+  { id: '6815bdf4045fa89161067d92', title: '每日发布评论+5积分', img: 'cf230705/image/3o/1l4/g2/1dc/6ec0c7faa972d29e8604ed7d25c4ea82.png', type: 3, desc: '发布评论获得', link: 'yinseinner://submodule?id=650c14aac8adc51465ea1b26', countdownType: 0 },
+  { id: '6815be34045fa89161067d93', title: '每日邀请用户 +20积分', img: 'cf230705/image/9q/1xn/277/2uc/0685d287626e111662511266370144a1.png', type: 1, desc: '邀请好友下载并登录即可获得', link: 'yinseinner://universal_agent', countdownType: 0 },
+  { id: '6888c0f4c6656c697fc5ea61', title: '每日解锁一部视频+10积分', img: 'cf230705/image/2de/q7/mu/2dw/9964e93806027402da37890152e4be25.png', type: 7, desc: '金币解锁', link: 'yinseinner://submodule?id=650c14aac8adc51465ea1b26', countdownType: 0 },
+  { id: '6815bdaa045fa89161067d91', title: '每日发布帖子 +10积分', img: 'cf230705/image/2qe/2e/2ax/8w/5d83fb7dbb5dbd0ffea8cda8d3d0510c.png', type: 4, desc: '社区发布帖子领取奖励', link: 'yinseinner://Community_module?id=650c153ec8adc51465ea1b4a', countdownType: 0 },
+];
+
+const LOCAL_ONCE_TASKS = [
+  { id: '68144470045fa89161067c5f', title: '购买VIP +100积分', img: 'cf230705/image/hl/o1/11n/im/f826b146f65febd8c97d3390799d4ff3.png', type: 0, prizes: null, desc: '购买任意VIP即可获得', link: 'yinseinner://vip_page', countdownType: 0 },
+  { id: '6815bd02045fa89161067d8e', title: '下载APP+10积分', img: 'cf230705/image/qp/wu/2ra/uc/077bbc03b06ade0760fbfaaa248f5977.png', type: 2, prizes: null, desc: '下载app获得奖励', link: 'https://dxgifrmf7ic2z.cloudfront.net/?dc=FLRW', countdownType: 0 },
+  { id: '6881ecc12c06c8077aabb2cf', title: '绑定手机号+10积分', img: 'cf230705/image/2gf/1qy/co/34l/be91f7331500a4938665a7c3bda31c66.png', type: 1, prizes: null, desc: '绑定手机号+10积分', link: 'yinseinner://binding_page', countdownType: 0 },
+  { id: '6888bf14c6656c697fc5ea5e', title: '金币充值+30积分', img: 'cf230705/image/17h/2na/302/25e/58152c8823a6cd15adc1bb39337898e1.png', type: 3, prizes: null, desc: '金币充值+30积分', link: 'yinseinner://wallet_page', countdownType: 0 },
+];
+
+const LOCAL_CHECKIN_REWARDS = [
+  { prizeType: 1, prizeCount: 10, prizeTitle: '送积分' },
+  { prizeType: 2, prizeCount: 50, prizeTitle: '送金币' },
+  { prizeType: 1, prizeCount: 20, prizeTitle: '送积分' },
+  { prizeType: 2, prizeCount: 100, prizeTitle: '送金币' },
+  { prizeType: 1, prizeCount: 30, prizeTitle: '送积分' },
+  { prizeType: 2, prizeCount: 200, prizeTitle: '送金币' },
+  { prizeType: 2, prizeCount: 500, prizeTitle: '神秘大礼' },
+];
+
+function localDateKey(date = new Date()) {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
+}
+
+function localYesterdayKey() {
+  const d = new Date(Date.now() - 86400000);
+  return localDateKey(d);
+}
+
+function ensureGrowthState(uid) {
+  const user = getUser(uid);
+  if (!user.checkin || typeof user.checkin !== 'object') user.checkin = { lastDate: '', streak: 0, total: 0, dates: [], vipClaimDate: '' };
+  if (!Array.isArray(user.checkin.dates)) user.checkin.dates = [];
+  if (!user.taskState || typeof user.taskState !== 'object') user.taskState = { dailyDate: '', daily: {}, once: {} };
+  if (!user.taskState.daily || typeof user.taskState.daily !== 'object') user.taskState.daily = {};
+  if (!user.taskState.once || typeof user.taskState.once !== 'object') user.taskState.once = {};
+  if (!Array.isArray(user.integralRecords)) user.integralRecords = [];
+  if (!Array.isArray(user.exchangeRecords)) user.exchangeRecords = [];
+  if (!user.integralItems || typeof user.integralItems !== 'object') user.integralItems = {};
+  if (!user.watchCoupons) user.watchCoupons = 0;
+  return user;
+}
+
+function ensureRedeemCodes() {
+  if (!appState.redeemCodes || typeof appState.redeemCodes !== 'object') {
+    appState.redeemCodes = {
+      HGDRAMA2026: { code: 'HGDRAMA2026', type: 'coins', amount: 1000, title: '1000金币兑换码', desc: '兑换1000金币' },
+      HGVIP2026: { code: 'HGVIP2026', type: 'vip', days: 1, title: '1天VIP体验卡', desc: '兑换1天VIP' },
+      HGDRAMA1: { code: 'HGDRAMA1', type: 'drama_card', days: 1, title: '1天短剧卡', desc: '兑换1天短剧卡' },
+      HGINTEGRAL2026: { code: 'HGINTEGRAL2026', type: 'integral', amount: 500, title: '500积分兑换码', desc: '兑换100积分' },
+    };
+    saveAppState();
+  }
+  return appState.redeemCodes;
+}
+
+function growthTaskPoints(title) {
+  const match = String(title || '').match(/\+(\d+)\s*积分/);
+  return match ? Math.max(0, Number(match[1])) : 10;
+}
+
+function addIntegralRecord(uid, payload) {
+  const user = ensureGrowthState(uid);
+  const now = new Date().toISOString();
+  const record = {
+    id: `ir${Date.now()}${Math.floor(Math.random() * 1000).toString().padStart(3, '0')}`,
+    uid: Number(uid),
+    createdAt: now,
+    time: now,
+    ...payload,
+  };
+  user.integralRecords.unshift(record);
+  if (user.integralRecords.length > 200) user.integralRecords.length = 200;
+  return record;
+}
+
+function grantIntegral(uid, amount, title = '积分奖励') {
+  const user = ensureGrowthState(uid);
+  const value = Math.max(0, Number(amount || 0));
+  user.wallet.integral = Number(user.wallet.integral || 0) + value;
+  return addIntegralRecord(uid, { type: 'income', title, name: title, content: title, integral: value, amount: value, price: value });
+}
+
+function grantCoinsLocal(uid, amount, title = '金币奖励') {
+  const user = ensureGrowthState(uid);
+  const value = Math.max(0, Number(amount || 0));
+  user.wallet.amount = Number(user.wallet.amount || 0) + value;
+  user.wallet.fruitCoin = Number(user.wallet.fruitCoin || 0) + value;
+  user.transactions.unshift({ type: 'reward', title, coins: value, money: 0, at: new Date().toISOString() });
+  if (user.transactions.length > 200) user.transactions.length = 200;
+  return value;
+}
+
+function grantVipDays(uid, days, name = '积分VIP') {
+  const vip = getVipState(uid);
+  const now = Date.now();
+  const count = Math.max(1, Number(days || 1));
+  const base = Number(vip.expireAt || 0) > now ? Number(vip.expireAt) : now;
+  vip.level = Math.max(1, Number(vip.level || 1));
+  vip.name = name || vip.name || 'VIP会员';
+  vip.expireAt = base + count * 86400000;
+  vip.updatedAt = new Date(now).toISOString();
+  return vip;
+}
+
+function resetDailyTasks(user, today) {
+  if (user.taskState.dailyDate !== today) {
+    user.taskState.dailyDate = today;
+    user.taskState.daily = {};
+  }
+}
+
+function completeGrowthTask(uid, predicate) {
+  const user = ensureGrowthState(uid);
+  const today = localDateKey();
+  resetDailyTasks(user, today);
+  let changed = false;
+  for (const task of LOCAL_DAILY_TASKS) {
+    if (!predicate(task, 'daily')) continue;
+    if (!user.taskState.daily[task.id]) { user.taskState.daily[task.id] = 1; changed = true; }
+  }
+  for (const task of LOCAL_ONCE_TASKS) {
+    if (!predicate(task, 'once')) continue;
+    if (!user.taskState.once[task.id]) { user.taskState.once[task.id] = 1; changed = true; }
+  }
+  if (changed) saveAppState();
+  return changed;
+}
+
+function buildGrowthTaskView(uid, task, scope, status) {
+  const today = localDateKey();
+  const item = {
+    ...task,
+    status: Number(status || 0),
+    startAt: task.dailyWindow ? `${today}T02:00:00+08:00` : '0001-01-01T00:00:00Z',
+    endAt: task.dailyWindow ? `${today}T02:01:00+08:00` : '0001-01-01T00:00:00Z',
+  };
+  if (scope === 'once') item.prizes = task.prizes || null;
+  delete item.dailyWindow;
+  return item;
+}
+
+function getGrowthTaskList(uid) {
+  const user = ensureGrowthState(uid);
+  const today = localDateKey();
+  resetDailyTasks(user, today);
+  const dailyTask = LOCAL_DAILY_TASKS.map((task) => buildGrowthTaskView(uid, task, 'daily', user.taskState.daily[task.id] || 0));
+  const profile = getUserProfile(uid);
+  let onceChanged = false;
+  for (const task of LOCAL_ONCE_TASKS) {
+    if (!user.taskState.once[task.id]) {
+      if (task.title.includes('VIP') && isVipActive(uid)) { user.taskState.once[task.id] = 1; onceChanged = true; }
+      else if (task.title.includes('绑定手机') && profile.mobile) { user.taskState.once[task.id] = 1; onceChanged = true; }
+      else if (task.title.includes('充值') && Array.isArray(user.orders) && user.orders.length > 0) { user.taskState.once[task.id] = 1; onceChanged = true; }
+    }
+  }
+  if (onceChanged) saveAppState();
+  const onceTask = LOCAL_ONCE_TASKS.map((task) => buildGrowthTaskView(uid, task, 'once', user.taskState.once[task.id] || 0));
+  return { dailyTask, onceTask, growthTasks: [] };
+}
+
+function getCheckinPayload(uid, checked, streak, total, prizes) {
+  return {
+    message: checked ? '今日已经签到，请勿重复签到' : '签到成功',
+    checkin: { todayChecked: true, continuouslyDays: Number(streak || 0), cumulativeDays: Number(total || 0), doubleReward: false },
+    prizes: prizes || null,
+    prizeVideo: '',
+  };
+}
+
+function applyCheckinReward(uid, streak) {
+  const reward = LOCAL_CHECKIN_REWARDS[(Math.max(1, streak) - 1) % LOCAL_CHECKIN_REWARDS.length];
+  const user = ensureGrowthState(uid);
+  if (Number(reward.prizeType) === 1) grantIntegral(uid, reward.prizeCount, `签到奖励（第${streak}天）`);
+  else grantCoinsLocal(uid, reward.prizeCount, `签到奖励（第${streak}天）`);
+  const prize = {
+    prizeImage: 'cf230705/image/1lh/28m/ph/2s4/32854ab4cdde119d50dfdaeb68c89aa4.png',
+    prizeType: Number(reward.prizeType),
+    prizeCount: Number(reward.prizeCount),
+    prizeTitle: reward.prizeTitle,
+  };
+  user.transactions.unshift({ type: 'checkin', streak, coins: reward.prizeType === 2 ? reward.prizeCount : 0, integral: reward.prizeType === 1 ? reward.prizeCount : 0, at: new Date().toISOString() });
+  saveAppState();
+  return prize;
+}
+
+function growthError(code, msg, tip = '') {
+  return {
+    code,
+    data: encryptHashData(JSON.stringify('nil')),
+    hash: true,
+    msg,
+    time: new Date().toISOString(),
+    tip: tip || msg,
+  };
 }
 
 function getUserProfile(uid) {
@@ -1267,6 +1485,7 @@ function activateVip(uid, product) {
   vip.goldVideoFreeLimit = Number(product.goldVideoFreeLimit || 9999999);
   vip.updatedAt = new Date(now).toISOString();
   saveAppState();
+  completeGrowthTask(uid, (task) => task.title.includes('VIP'));
   return vip;
 }
 function buildPresaleAdvanceStatus(uid = DEFAULT_UID) {
@@ -1740,6 +1959,234 @@ function createHttpServer() {
       return;
     }
 
+    if (pathname === '/api/app/checkin/click') {
+      if (request.method === 'GET' || request.method === 'HEAD') {
+        const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+        const user = ensureGrowthState(uid);
+        const checked = user.checkin.lastDate === localDateKey();
+        sendJson(request, response, 200, encryptedResponse({
+          message: checked ? '今日已经签到，请勿重复签到' : '签到可以领取奖励',
+          checkin: { todayChecked: checked, continuouslyDays: Number(user.checkin.streak || 0), cumulativeDays: Number(user.checkin.total || 0), doubleReward: false },
+          prizes: null, prizeVideo: '',
+        }));
+        return;
+      }
+      readJsonBody(request).then((body) => {
+        const uid = Number((body && body.uid) || searchParams.get('uid') || DEFAULT_UID);
+        const user = ensureGrowthState(uid);
+        const today = localDateKey();
+        if (user.checkin.lastDate === today) {
+          sendJson(request, response, 200, encryptedResponse(getCheckinPayload(uid, true, user.checkin.streak, user.checkin.total, null)));
+          return;
+        }
+        const yesterday = localYesterdayKey();
+        user.checkin.streak = user.checkin.lastDate === yesterday ? Number(user.checkin.streak || 0) + 1 : 1;
+        user.checkin.total = Number(user.checkin.total || 0) + 1;
+        user.checkin.lastDate = today;
+        if (!user.checkin.dates.includes(today)) user.checkin.dates.push(today);
+        const prize = applyCheckinReward(uid, user.checkin.streak);
+        console.log('[checkin]', uid, today, user.checkin.streak, prize.prizeType, prize.prizeCount);
+        sendJson(request, response, 200, encryptedResponse(getCheckinPayload(uid, false, user.checkin.streak, user.checkin.total, [prize])));
+      }).catch(() => sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null }));
+      return;
+    }
+
+    if (pathname.startsWith('/api/app/checkin/') && pathname !== '/api/app/checkin/claim_vip') {
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      const user = ensureGrowthState(uid);
+      const checked = user.checkin.lastDate === localDateKey();
+      sendJson(request, response, 200, encryptedResponse({
+        message: checked ? '今日已经签到' : '今日尚未签到',
+        checkin: { todayChecked: checked, continuouslyDays: Number(user.checkin.streak || 0), cumulativeDays: Number(user.checkin.total || 0), doubleReward: false },
+        prizes: null, prizeVideo: '',
+      }));
+      return;
+    }
+
+    if (pathname === '/api/app/checkin/claim_vip') {
+      readJsonBody(request).then((body) => {
+        const uid = Number((body && body.uid) || searchParams.get('uid') || DEFAULT_UID);
+        const user = ensureGrowthState(uid);
+        if (!isVipActive(uid)) {
+          sendJson(request, response, 200, growthError(4009, '无效请求', '需要开通VIP'));
+          return;
+        }
+        const today = localDateKey();
+        if (user.checkin.vipClaimDate === today) {
+          sendJson(request, response, 200, encryptedResponse({ message: '今日已补领', checkin: { todayChecked: user.checkin.lastDate === today, continuouslyDays: Number(user.checkin.streak || 0), cumulativeDays: Number(user.checkin.total || 0), doubleReward: false }, prizes: [] }));
+          return;
+        }
+        user.checkin.vipClaimDate = today;
+        const prize = applyCheckinReward(uid, user.checkin.streak || 1);
+        saveAppState();
+        console.log('[claim-vip]', uid, today);
+        sendJson(request, response, 200, encryptedResponse({ message: '补领成功', checkin: { todayChecked: user.checkin.lastDate === today, continuouslyDays: Number(user.checkin.streak || 0), cumulativeDays: Number(user.checkin.total || 0), doubleReward: false }, prizes: [prize], prizeVideo: '' }));
+      }).catch(() => sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null }));
+      return;
+    }
+
+    if (pathname === '/api/app/task/list') {
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      sendJson(request, response, 200, encryptedResponse(getGrowthTaskList(uid)));
+      return;
+    }
+
+    if (pathname === '/api/app/task/do') {
+      readJsonBody(request).then((body) => {
+        const uid = Number((body && body.uid) || searchParams.get('uid') || DEFAULT_UID);
+        const user = ensureGrowthState(uid);
+        const today = localDateKey();
+        resetDailyTasks(user, today);
+        const taskId = String((body && (body.taskID || body.taskId || body.id)) || '');
+        const foundDaily = LOCAL_DAILY_TASKS.find((t) => t.id === taskId);
+        const foundOnce = LOCAL_ONCE_TASKS.find((t) => t.id === taskId);
+        if (!taskId || (!foundDaily && !foundOnce)) {
+          sendJson(request, response, 200, growthError(4009, '无效请求', '非法请求'));
+          return;
+        }
+        if (foundDaily) user.taskState.daily[taskId] = Math.max(Number(user.taskState.daily[taskId] || 0), 1);
+        if (foundOnce) user.taskState.once[taskId] = Math.max(Number(user.taskState.once[taskId] || 0), 1);
+        saveAppState();
+        sendJson(request, response, 200, encryptedResponse('成功'));
+      }).catch(() => sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null }));
+      return;
+    }
+
+    if (pathname === '/api/app/task/receive') {
+      readJsonBody(request).then((body) => {
+        const uid = Number((body && body.uid) || searchParams.get('uid') || DEFAULT_UID);
+        const user = ensureGrowthState(uid);
+        const today = localDateKey();
+        resetDailyTasks(user, today);
+        const taskId = String((body && (body.taskID || body.taskId || body.id)) || '');
+        const foundDaily = LOCAL_DAILY_TASKS.find((t) => t.id === taskId);
+        const foundOnce = LOCAL_ONCE_TASKS.find((t) => t.id === taskId);
+        const task = foundDaily || foundOnce;
+        if (!task) {
+          sendJson(request, response, 200, growthError(4009, '无效请求', '非法请求'));
+          return;
+        }
+        const scope = foundDaily ? 'daily' : 'once';
+        const map = scope === 'daily' ? user.taskState.daily : user.taskState.once;
+        const status = Number(map[taskId] || 0);
+        if (status === 2) {
+          sendJson(request, response, 200, growthError(4009, '已领取', '请勿重复领取'));
+          return;
+        }
+        if (status !== 1) {
+          sendJson(request, response, 200, growthError(4009, '无效请求', '非法请求'));
+          return;
+        }
+        const points = growthTaskPoints(task.title);
+        grantIntegral(uid, points, task.title);
+        map[taskId] = 2;
+        saveAppState();
+        console.log('[task-receive]', uid, taskId, points);
+        sendJson(request, response, 200, encryptedResponse({ success: true, status: 2, msg: '领取成功', integral: Number(user.wallet.integral || 0), points }));
+      }).catch(() => sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null }));
+      return;
+    }
+
+    if (pathname === '/api/app/integral/list') {
+      sendJson(request, response, 200, encryptedResponse(LOCAL_INTEGRAL_PRODUCTS));
+      return;
+    }
+
+    if (pathname === '/api/app/integral/record/list') {
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      const user = ensureGrowthState(uid);
+      const list = user.integralRecords;
+      sendJson(request, response, 200, encryptedResponse({ data: list, list, total: list.length, hasNext: false }));
+      return;
+    }
+
+    if (pathname === '/api/app/integral/exchangeIntegral') {
+      readJsonBody(request).then((body) => {
+        const uid = Number((body && body.uid) || searchParams.get('uid') || DEFAULT_UID);
+        const user = ensureGrowthState(uid);
+        const productId = String((body && (body.id || body.productID || body.productId)) || '');
+        const product = LOCAL_INTEGRAL_PRODUCTS.find((p) => p.id === productId);
+        if (!product) {
+          sendJson(request, response, 200, growthError(4001, '参数错误'));
+          return;
+        }
+        const price = Number(product.price || 0);
+        if (Number(user.wallet.integral || 0) < price) {
+          sendJson(request, response, 200, growthError(8017, '用户积分不足'));
+          return;
+        }
+        user.wallet.integral = Number(user.wallet.integral || 0) - price;
+        if (Number(product.type) === 1) {
+          grantVipDays(uid, product.duration, product.name);
+          completeGrowthTask(uid, (task) => task.title.includes('VIP'));
+        } else if (Number(product.type) === 4) {
+          user.watchCoupons = Number(user.watchCoupons || 0) + 1;
+        } else {
+          user.integralItems[product.id] = Number(user.integralItems[product.id] || 0) + 1;
+        }
+        const record = addIntegralRecord(uid, { type: 'exchange', title: product.name, name: product.name, content: `兑换${product.name}`, integral: -price, amount: price, price, kind: product.type, productId: product.id });
+        saveAppState();
+        console.log('[integral-exchange]', uid, productId, price);
+        sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, msg: '兑换成功', integral: Number(user.wallet.integral || 0), product, record }));
+      }).catch(() => sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null }));
+      return;
+    }
+
+    if (pathname === '/api/app/code/exchange') {
+      readJsonBody(request).then((body) => {
+        const uid = Number((body && body.uid) || searchParams.get('uid') || DEFAULT_UID);
+        const user = ensureGrowthState(uid);
+        const codes = ensureRedeemCodes();
+        const code = String((body && (body.code || body.exchangeCode || body.cdkey)) || '').trim();
+        if (!code) {
+          sendJson(request, response, 200, growthError(4001, '参数错误'));
+          return;
+        }
+        const item = codes[code] || codes[code.toUpperCase()];
+        if (!item || item.usedBy || (item.expireAt && Date.parse(item.expireAt) < Date.now())) {
+          sendJson(request, response, 200, growthError(22001, '兑换失败'));
+          return;
+        }
+        if (item.type === 'coins') grantCoinsLocal(uid, Number(item.amount || 0), item.title || '兑换码金币');
+        else if (item.type === 'integral') grantIntegral(uid, Number(item.amount || 0), item.title || '兑换码积分');
+        else if (item.type === 'vip' || item.type === 'drama_card') {
+          grantVipDays(uid, Number(item.days || 1), item.type === 'drama_card' ? '短剧卡' : (item.title || 'VIP体验卡'));
+          completeGrowthTask(uid, (task) => task.title.includes('VIP'));
+        }
+        const now = new Date().toISOString();
+        item.usedBy = Number(uid);
+        item.usedAt = now;
+        const record = {
+          id: `ex${Date.now()}${Math.floor(Math.random() * 1000).toString().padStart(3, '0')}`,
+          code: item.code || code.toUpperCase(),
+          title: item.title || '兑换码奖励',
+          name: item.title || '兑换码奖励',
+          desc: item.desc || '',
+          type: item.type,
+          amount: item.amount || 0,
+          days: item.days || 0,
+          status: 1,
+          createdAt: now,
+          time: now,
+          usedAt: now,
+        };
+        user.exchangeRecords.unshift(record);
+        if (user.exchangeRecords.length > 200) user.exchangeRecords.length = 200;
+        saveAppState();
+        console.log('[code-exchange]', uid, record.code, item.type, item.amount || item.days || 0);
+        sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, msg: '兑换成功', message: '兑换成功', record, ...record }));
+      }).catch(() => sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null }));
+      return;
+    }
+
+    if (pathname === '/api/app/code/userRecord') {
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      const user = ensureGrowthState(uid);
+      const list = user.exchangeRecords;
+      sendJson(request, response, 200, encryptedResponse({ data: list, list, total: list.length, hasNext: false }));
+      return;
+    }
+
     if (pathname === '/api/app/mine/info' || pathname === '/api/app/mine/updateUserInfo' || pathname === '/api/app/mine/userInfo') {
       const uid = Number(searchParams.get('uid') || DEFAULT_UID);
       if (request.method === 'GET' || request.method === 'HEAD') {
@@ -2087,6 +2534,7 @@ function createHttpServer() {
         const mobile = String(b.mobile || b.phone || b.mobilePhone || b.tel || '').trim();
         if (mobile) {
           const result = applyUserProfile(uid, { mobile });
+          completeGrowthTask(uid, (task) => task.title.includes('绑定手机'));
           console.log('[mobile-bind]', uid, result.profile.mobile);
         }
         sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, msg: '绑定成功', mobile: getUserProfile(uid).mobile }));
@@ -2094,7 +2542,22 @@ function createHttpServer() {
       return;
     }
 
-    if (pathname === '/api/app/mine/feedback' || pathname === '/api/app/mine/inviteBind' || pathname === '/api/app/mine/download/use' || pathname === '/api/app/mine/publish/delete' || pathname === '/api/app/mine/mobileLoginOnly') {
+    if (pathname === '/api/app/mine/inviteBind') {
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      readJsonBody(request).then((body) => {
+        const inviteCode = String((body && (body.inviteCode || body.code || body.inviterCode)) || '').trim();
+        if (inviteCode) {
+          const user = ensureGrowthState(uid);
+          user.inviteCode = inviteCode;
+          completeGrowthTask(uid, (task) => task.title.includes('邀请'));
+          saveAppState();
+        }
+        sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, msg: '绑定成功' }));
+      }).catch(() => sendEncrypted(request, response, {}));
+      return;
+    }
+
+    if (pathname === '/api/app/mine/feedback' || pathname === '/api/app/mine/download/use' || pathname === '/api/app/mine/publish/delete' || pathname === '/api/app/mine/mobileLoginOnly') {
       sendEncrypted(request, response, {});
       return;
     }
