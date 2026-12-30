@@ -21,14 +21,14 @@
 | GET /api/app/ping/checkMessageTip | 消息提示检查 | 200 成功，hash:true，newsTip=false |
 | GET /api/app/vid/home/new/list | 首页最新视频列表 | 200 成功，hash:true，3 条本地占位视频 |
 | GET /api/app/vid/info | 视频详情 | 200 成功，hash:true，按 videoID 返回本地占位视频 |
-| GET /api/app/vid/h5/m3u8/* | HLS 播放列表 | 200，返回本地测试 HLS 文本，切片指向 /media/hls/ |
-| GET /media/hls/test.m3u8、test0.ts、test1.ts | 本地测试 HLS 资源 | 200，播放列表/MPEG-TS 视频分片 |
+| GET /api/app/vid/h5/m3u8/* | HLS 播放列表 | 200，返回本地 HLS 文本，切片指向 /media/hls/real0~2.ts |
+| GET /media/hls/real.m3u8、real0.ts~real2.ts | 本地 HLS 资源 | 200，播放列表/MPEG-TS 视频分片（从官方 CDN 拉取并解密后的 13.77 秒预览视频） |
 
 其他路径返回 404，未识别方法返回 405。不记录请求头、查询串或请求体。
 
 ## 未实现
 
-真实短剧内容、正式视频详情/播放授权、支付、用户数据、评论收藏分享、搜索、短剧、社区、我的等接口尚未实现。当前首页展示 3 条本地占位视频（封面字段留空，不再提供占位封面），点击可进入详情页并由本地测试 HLS 播放 4 秒彩条占位视频。CDN sourceList 保持官方 VID/IMAGE 源不变，本地测试视频使用指向 https://38.76.211.134 的绝对地址，不修改 CDN 配置。客户端的解码逻辑支持 hash:false 时直接读取 data，hash:true 时先用 encryptKey 与响应中的 12 字节 nonce 派生 AES key/iv 做 AES-256-CBC/PKCS7 解密。登录响应结构按官方设备登录样本（129 个字段）构造，标识与令牌为本地生成，IM 外部配置已关闭。
+真实短剧内容、正式视频详情/播放授权、支付、用户数据、评论收藏分享、搜索、短剧、社区、我的等接口尚未实现。当前首页展示 3 条本地视频（封面字段留空，不再提供占位封面），点击可进入详情页并播放从官方 CDN 拉取、AES-128 解密后保存在本地的 13.77 秒预览视频（1280x720 H.264/AAC）。CDN sourceList 保持官方 VID/IMAGE 源不变，本地视频使用指向 https://38.76.211.134 的绝对地址，不修改 CDN 配置。客户端的解码逻辑支持 hash:false 时直接读取 data，hash:true 时先用 encryptKey 与响应中的 12 字节 nonce 派生 AES key/iv 做 AES-256-CBC/PKCS7 解密。登录响应结构按官方设备登录样本（129 个字段）构造，标识与令牌为本地生成，IM 外部配置已关闭。
 
 ## 测试与运行
 
