@@ -187,6 +187,23 @@ function createHttpServer() {
       }
     }
 
+    if (pathname === '/api/app/vid/m3u8sec') {
+      try {
+        const key = fs.readFileSync(path.join(__dirname, 'media', 'hls', 'key.bin'));
+        if (key.length !== 16) throw new Error('bad key');
+        response.writeHead(200, {
+          'content-type': 'application/octet-stream',
+          'content-length': key.length,
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+        });
+        response.end(request.method === 'HEAD' ? undefined : key);
+      } catch {
+        sendJson(request, response, 404, { code: 4040, msg: '接口尚未实现', data: null });
+      }
+      return;
+    }
+
     if (pathname === '/api/app/vid/info') {
       const videoID = searchParams.get('videoID');
       const video = HOME_VIDEOS.find((item) => item.id === videoID) || HOME_VIDEOS[0];

@@ -209,7 +209,13 @@ test('video detail, local placeholder cover and HLS playback are served', async 
     const m3u8 = await fetch(`${base}/api/app/vid/h5/m3u8/media/hls/full.m3u8?token=test&c=https://test`);
     assert.equal(m3u8.status, 200);
     assert.equal(m3u8.headers.get('content-type'), 'application/vnd.apple.mpegurl');
-    assert.match(await m3u8.text(), /full000\.ts/);
+    const m3u8Body = await m3u8.text();
+    assert.match(m3u8Body, /https:\/\/(mkkhsja|sgdhsja)\.kuqawj\.cn\/.*\.ts\?/);
+    assert.match(m3u8Body, /#EXT-X-KEY:METHOD=AES-128,URI="https:\/\/38\.76\.211\.134\/api\/app\/vid\/m3u8sec",IV=0x0+/);
+
+    const key = await fetch(`${base}/api/app/vid/m3u8sec`);
+    assert.equal(key.status, 200);
+    assert.equal((await key.arrayBuffer()).byteLength, 16);
 
     const ts = await fetch(`${base}/media/hls/real0.ts`);
     assert.equal(ts.status, 200);
