@@ -48,6 +48,8 @@ const playbackInflight = new Map();
 const videoInfoCache = new Map();
 const videoInfoInflight = new Map();
 const keyCache = new Map();
+const segmentPlanCache = new Map();
+const segmentBufferCache = new Map();
 
 function readOfficialToken() {
   try {
@@ -299,43 +301,112 @@ function keyTypeFromPlaylist(text) {
   return originalKeyLine.includes('/m3u8sec') ? 'm3u8sec' : 'sec';
 }
 
+function parseSegmentPlan(videoId, text) {
+  const lines = text.split(/\r?\n/);
+  const originalKeyLine = lines.find((line) => line.startsWith('#EXT-X-KEY:')) || '';
+  const keyType = originalKeyLine.includes('/m3u8sec') ? 'm3u8sec' : 'sec';
+  const ivMatch = originalKeyLine.match(/IV=0x([0-9a-fA-F]+)/);
+  const explicitIv = ivMatch ? Buffer.from(ivMatch[1].padStart(32, '0').slice(-32), 'hex') : null;
+  const seqMatch = text.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/);
+  const mediaSequence = seqMatch ? Number(seqMatch[1]) : 0;
+  const urls = lines.filter((line) => /^https?:\/\//.test(line));
+  const plan = { keyType, explicitIv, mediaSequence, urls, expiresAt: Date.now() + 10 * 60 * 1000 };
+  segmentPlanCache.set(videoId, plan);
+  if (segmentPlanCache.size > 200) segmentPlanCache.delete(segmentPlanCache.keys().next().value);
+  return plan;
+}
+
 function buildPlaylistForAccess(text, info, videoId, uid, mode) {
-  const keyType = keyTypeFromPlaylist(text);
+  const plan = parseSegmentPlan(videoId, text);
   const ticket = signPlaybackTicket(uid, videoId, mode);
-  const originalKeyLine = text.split(/\r?\n/).find((line) => line.startsWith('#EXT-X-KEY:')) || '';
-  const ivPart = (originalKeyLine.match(/,IV=0x[0-9a-fA-F]+/) || [''])[0];
-  const keyLine = `#EXT-X-KEY:METHOD=AES-128,URI="/api/app/vid/${keyType}"${ivPart}`;
+  const proxyUrl = (index) => `${LOCAL_PUBLIC_BASE}/api/app/vid/seg/${encodeURIComponent(videoId)}/${index}?uid=${uid}&vid=${encodeURIComponent(videoId)}&mode=${mode}&ticket=${ticket}`;
   const lines = text.split(/\r?\n/);
   if (mode === 'preview') {
     const maxSeconds = Math.max(1, Math.min(15, Number(info.freeTime || 15)));
     const entries = [];
     let accumulated = 0;
     let pendingInf = '';
+    let index = 0;
     for (const line of lines) {
       if (line.startsWith('#EXTINF:')) {
         pendingInf = line;
       } else if (/^https?:\/\//.test(line)) {
         if (accumulated >= maxSeconds) break;
-        entries.push(pendingInf, line);
+        entries.push(pendingInf, proxyUrl(index));
+        index += 1;
         accumulated += parseFloat(pendingInf.slice(8)) || 0;
         pendingInf = '';
       }
     }
-    return ['#EXTM3U', '#EXT-X-VERSION:3', keyLine, '#EXT-X-MEDIA-SEQUENCE:0', '#EXT-X-TARGETDURATION:6', ...entries, '#EXT-X-ENDLIST', ''].join('\n');
+    plan.previewCount = index;
+    return ['#EXTM3U', '#EXT-X-VERSION:3', '#EXT-X-MEDIA-SEQUENCE:0', '#EXT-X-TARGETDURATION:6', ...entries, '#EXT-X-ENDLIST', ''].join('\n');
   }
   let index = 0;
-  return lines.map((line) => {
-    if (line.startsWith('#EXT-X-KEY:')) return keyLine;
-    if (/^https?:\/\//.test(line)) {
-      try {
-        const parsed = new URL(line);
-        return `${OFFICIAL_CDN_HOSTS[0]}${parsed.pathname}${parsed.search}`;
-      } catch {
-        return line;
-      }
-    }
+  return lines.filter((line) => !line.startsWith('#EXT-X-KEY:')).map((line) => {
+    if (/^https?:\/\//.test(line)) return proxyUrl(index++);
     return line;
   }).join('\n');
+}
+
+async function getSegmentKey(keyType) {
+  const cached = keyCache.get(keyType);
+  if (cached && cached.expiresAt > Date.now()) return cached.key;
+  let key = null;
+  if (keyType === 'm3u8sec') {
+    try {
+      const local = fs.readFileSync(path.join(__dirname, 'media', 'hls', 'key.bin'));
+      if (local.length === 16) key = local;
+    } catch {}
+  }
+  if (!key && readOfficialToken()) {
+    try {
+      const fetched = await officialFetch(`/api/app/vid/${keyType}?token=${encodeURIComponent(readOfficialToken())}`, false);
+      if (fetched.length === 16) key = fetched;
+    } catch {}
+  }
+  if (!key && keyType === 'm3u8sec') {
+    try {
+      const local = fs.readFileSync(path.join(__dirname, 'media', 'hls', 'key.bin'));
+      if (local.length === 16) key = local;
+    } catch {}
+  }
+  if (!key) throw new Error(`key missing: ${keyType}`);
+  keyCache.set(keyType, { key, expiresAt: Date.now() + 5 * 60 * 1000 });
+  return key;
+}
+
+async function getDecryptedSegment(videoId, index) {
+  const cacheKey = `${videoId}:${index}`;
+  const cached = segmentBufferCache.get(cacheKey);
+  if (cached) {
+    segmentBufferCache.delete(cacheKey);
+    segmentBufferCache.set(cacheKey, cached);
+    return cached;
+  }
+  let plan = segmentPlanCache.get(videoId);
+  if (!plan || plan.expiresAt <= Date.now()) {
+    const { raw } = await getVideoPlaylistData(videoId);
+    plan = parseSegmentPlan(videoId, raw);
+  }
+  if (!plan.urls[index]) throw new Error('segment index out of range');
+  const upstream = await fetch(plan.urls[index], {
+    headers: { 'user-agent': 'ExoPlayer', accept: '*/*' },
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!upstream.ok) throw new Error(`segment HTTP ${upstream.status}`);
+  const encrypted = Buffer.from(await upstream.arrayBuffer());
+  let output = encrypted;
+  if (encrypted.length > 0 && encrypted[0] !== 0x47) {
+    const key = await getSegmentKey(plan.keyType);
+    const iv = plan.explicitIv ? Buffer.from(plan.explicitIv) : Buffer.alloc(16);
+    if (!plan.explicitIv) iv.writeBigUInt64BE(BigInt(plan.mediaSequence + index), 8);
+    const decipher = crypto.createDecipheriv('aes-128-cbc', key, iv);
+    output = Buffer.concat([decipher.update(encrypted), decipher.final()]);
+    if (output.length === 0 || output[0] !== 0x47) throw new Error('decrypted segment invalid');
+  }
+  segmentBufferCache.set(cacheKey, output);
+  if (segmentBufferCache.size > 48) segmentBufferCache.delete(segmentBufferCache.keys().next().value);
+  return output;
 }
 
 async function getVideoPlaylistData(videoId) {
@@ -673,6 +744,60 @@ function createHttpServer() {
       } catch {
         sendJson(request, response, 404, { code: 4040, msg: '接口尚未实现', data: null });
       }
+      return;
+    }
+
+    const segMatch = pathname.match(/^\/api\/app\/vid\/seg\/([A-Za-z0-9_-]+)\/(\d+)$/);
+    if (segMatch) {
+      if (!verifyPlaybackTicket(searchParams)) {
+        sendJson(request, response, 403, { code: 4030, msg: 'forbidden', data: null });
+        return;
+      }
+      const videoId = decodeURIComponent(segMatch[1]);
+      const index = Number(segMatch[2]);
+      const mode = searchParams.get('mode') || '';
+      const segStartedAt = Date.now();
+      getDecryptedSegment(videoId, index)
+        .then((data) => {
+          const plan = segmentPlanCache.get(videoId);
+          if (mode === 'preview' && plan && Number.isInteger(plan.previewCount) && index >= plan.previewCount) {
+            sendJson(request, response, 403, { code: 4030, msg: 'forbidden', data: null });
+            return;
+          }
+          const range = request.headers.range;
+          if (range && /^bytes=\d*-\d*$/.test(range)) {
+            const [startText, endText] = range.slice(6).split('-');
+            const start = startText === '' ? 0 : Number(startText);
+            const end = Math.min(data.length - 1, endText === '' ? data.length - 1 : Number(endText));
+            if (start <= end && start < data.length) {
+              const slice = data.subarray(start, end + 1);
+              response.writeHead(206, {
+                'content-type': 'video/mp2t',
+                'content-length': slice.length,
+                'content-range': `bytes ${start}-${end}/${data.length}`,
+                'accept-ranges': 'bytes',
+                'cache-control': 'no-store',
+                'x-content-type-options': 'nosniff',
+              });
+              response.end(request.method === 'HEAD' ? undefined : slice);
+              console.log('[seg]', videoId, index, '206', slice.length, `${Date.now() - segStartedAt}ms`);
+              return;
+            }
+          }
+          response.writeHead(200, {
+            'content-type': 'video/mp2t',
+            'content-length': data.length,
+            'accept-ranges': 'bytes',
+            'cache-control': 'no-store',
+            'x-content-type-options': 'nosniff',
+          });
+          response.end(request.method === 'HEAD' ? undefined : data);
+          console.log('[seg]', videoId, index, '200', data.length, `${Date.now() - segStartedAt}ms`);
+        })
+        .catch((error) => {
+          console.log('[seg]', videoId, index, 'ERR', error.message);
+          sendJson(request, response, 502, { code: 5020, msg: 'upstream unavailable', data: null });
+        });
       return;
     }
 
