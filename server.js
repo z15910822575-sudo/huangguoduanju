@@ -254,7 +254,7 @@ function findVideoId(value) {
 }
 
 function localPlaybackUrl(videoId) {
-  return `${LOCAL_PUBLIC_BASE}/api/app/vid/h5/m3u8/v/${encodeURIComponent(videoId)}`;
+  return `${LOCAL_PUBLIC_BASE}/api/app/vid/m3u8/v/${encodeURIComponent(videoId)}.m3u8`;
 }
 
 function withLocalPlayback(video, uid = DEFAULT_UID) {
@@ -340,19 +340,20 @@ function buildPlaylistForAccess(text, info, videoId, uid, mode) {
       }
     }
     plan.previewCount = index;
-    return ['#EXTM3U', '#EXT-X-VERSION:3', localKeyLine, '#EXT-X-MEDIA-SEQUENCE:0', '#EXT-X-TARGETDURATION:6', ...entries, '#EXT-X-ENDLIST', ''].join('\n');
+    return ['#EXTM3U', '#EXT-X-VERSION:3', '#EXT-X-MEDIA-SEQUENCE:0', '#EXT-X-TARGETDURATION:6', localKeyLine, ...entries, '#EXT-X-ENDLIST', ''].join('\n');
   }
   let index = 0;
   let keyInjected = false;
-  const output = lines.filter((line) => !line.startsWith('#EXT-X-KEY:')).map((line) => {
-    if (/^https?:\/\//.test(line)) return proxyUrl(index++);
-    if (!keyInjected && line.startsWith('#EXTM3U')) {
+  const output = lines.map((line) => {
+    if (line.startsWith('#EXT-X-KEY:')) {
       keyInjected = true;
-      return `${line}\n${localKeyLine}`;
+      return localKeyLine;
     }
+    if (/^https?:\/\//.test(line)) return proxyUrl(index++);
     return line;
   }).join('\n');
-  return keyInjected ? output : `${localKeyLine}\n${output}`;
+  if (keyInjected) return output;
+  return output.replace(/(#EXT-X-TARGETDURATION:[^\n]*\n)/, `$1${localKeyLine}\n`);
 }
 
 async function getSegmentKey(keyType) {
@@ -832,7 +833,7 @@ function createHttpServer() {
       return;
     }
 
-    const playbackMatch = pathname.match(/^\/api\/app\/vid\/(?:h5\/)?m3u8\/v\/([A-Za-z0-9_-]+)$/);
+    const playbackMatch = pathname.match(/^\/api\/app\/vid\/(?:h5\/)?m3u8\/v\/([A-Za-z0-9_-]+)(?:\.m3u8)?$/);
     if (playbackMatch) {
       const playbackStartedAt = Date.now();
       const videoId = decodeURIComponent(playbackMatch[1]);
