@@ -159,6 +159,7 @@ function getUser(uid = DEFAULT_UID) {
   const user = appState.users[key];
   if (!user.wallet) user.wallet = emptyWallet(Number(key));
   if (!user.unlocks) user.unlocks = {};
+  if (!user.dramaUnlocks) user.dramaUnlocks = {};
   if (!user.orders) user.orders = [];
   if (!user.transactions) user.transactions = [];
   return user;
@@ -188,6 +189,93 @@ function spendCoinsForVideo(uid, videoId, info = {}) {
   if (user.transactions.length > 200) user.transactions.length = 200;
   saveAppState();
   return true;
+}
+
+const mediaContentCache = new Map();
+
+function isDramaCardActive(uid) {
+  return isPresaleOpened(uid) || isVipActive(uid);
+}
+
+function isDramaContentUnlocked(uid, contentId) {
+  if (!contentId) return false;
+  if (isDramaCardActive(uid)) return true;
+  return Boolean(getUser(uid).dramaUnlocks[contentId]);
+}
+
+function spendCoinsForDrama(uid, contentId, mediaId, info = {}) {
+  if (!contentId) return false;
+  if (isDramaCardActive(uid)) return true;
+  const user = getUser(uid);
+  const existing = user.dramaUnlocks[contentId];
+  if (existing) return true;
+  const paywall = info && typeof info.paywall === 'object' && info.paywall ? info.paywall : {};
+  const rawPrice = info.price != null ? info.price : (paywall.unlockCoin != null ? paywall.unlockCoin : 0);
+  const price = info.isFree ? 0 : Math.max(0, Number(rawPrice || 0));
+  const wallet = user.wallet;
+  if (Number(wallet.amount || 0) < price) return false;
+  wallet.amount = Number(wallet.amount || 0) - price;
+  wallet.fruitCoin = Math.max(0, Number(wallet.fruitCoin || 0) - price);
+  wallet.consumption = Number(wallet.consumption || 0) + price;
+  const now = new Date().toISOString();
+  user.dramaUnlocks[contentId] = {
+    contentId,
+    mediaId: mediaId || info.mediaId || '',
+    episodeNumber: Number(info.episodeNumber || 0),
+    title: info.name || info.title || '',
+    cover: info.cover || '',
+    playTime: Number(info.playTime || 0),
+    price,
+    videoUrl: info.videoUrl || info.previewVideoUrl || '',
+    h265Url: info.h265Url || info.previewH265Url || '',
+    unlockedAt: now,
+  };
+  user.transactions.unshift({ type: 'drama_watch', contentId, mediaId: mediaId || '', coins: -price, money: 0, at: now });
+  if (user.transactions.length > 200) user.transactions.length = 200;
+  saveAppState();
+  return true;
+}
+
+function applyDramaContentEntitlement(item, uid) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+  if (typeof item.canPlay !== 'boolean' || typeof item.hasBuy !== 'boolean' || !item.mediaId || !item.id) return item;
+  const cardActive = isDramaCardActive(uid);
+  const unlocked = isDramaContentUnlocked(uid, item.id);
+  if (cardActive) item.hasDramaCard = true;
+  if (!unlocked) return item;
+  item.hasBuy = true;
+  item.canPlay = true;
+  if (!item.videoUrl) {
+    const stored = getUser(uid).dramaUnlocks[item.id] || {};
+    item.videoUrl = item.previewVideoUrl || stored.videoUrl || '';
+  }
+  if (!item.h265Url) {
+    const stored = getUser(uid).dramaUnlocks[item.id] || {};
+    item.h265Url = item.previewH265Url || stored.h265Url || '';
+  }
+  if (item.paywall) item.paywall = null;
+  return item;
+}
+
+function rewriteDramaPayload(value, uid = DEFAULT_UID) {
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) rewriteDramaPayload(value[i], uid);
+    return value;
+  }
+  if (!value || typeof value !== 'object') return value;
+  if (Object.prototype.hasOwnProperty.call(value, 'hasDramaCard') && Object.prototype.hasOwnProperty.call(value, 'totalEpisode')) {
+    if (isDramaCardActive(uid)) {
+      value.hasDramaCard = true;
+      if (value.mediaStatus && typeof value.mediaStatus === 'object') value.mediaStatus.hasPaid = true;
+    }
+  }
+  if (typeof value.canPlay === 'boolean' && typeof value.hasBuy === 'boolean' && value.mediaId && value.id) {
+    applyDramaContentEntitlement(value, uid);
+  }
+  for (const key of Object.keys(value)) {
+    if (value[key] && typeof value[key] === 'object') rewriteDramaPayload(value[key], uid);
+  }
+  return value;
 }
 
 function creditRecharge(uid, pkg, orderId) {
@@ -1245,7 +1333,7 @@ function createHttpServer() {
     }
 
     if (pathname === '/api/app/product/buy') {
-      readJsonBody(request).then((body) => {
+      readJsonBody(request).then(async (body) => {
         const uid = Number(searchParams.get('uid') || (body && body.uid) || DEFAULT_UID);
         const productID = body && typeof body === 'object' ? String(body.productID || body.productId || '') : '';
         const isPresaleBuy = Boolean(body && typeof body === 'object' && (Number(body.productType) === 21 || productID === PRESALE_PRODUCT_ID));
@@ -1281,6 +1369,27 @@ function createHttpServer() {
             isVip: true, vipLevel: Number(vip.level || 1), vipName: vip.name,
             vipExpireDate: new Date(vip.expireAt).toISOString(), vip,
             userInfo: profile, wallet: getUser(uid).wallet,
+          }));
+          return;
+        }
+        const isDramaBuy = Boolean(body && typeof body === 'object'
+          && (Number(body.productType) === 19 || body.source === 'drama_unlock'));
+        if (isDramaBuy) {
+          const contentId = String(body.contentID || body.contentId || '');
+          const mediaId = String(body.productID || body.productId || '');
+          let info = contentId ? mediaContentCache.get(contentId) : null;
+          if (!info && contentId && readOfficialToken()) {
+            try {
+              info = await officialApiJson(`/api/app/media_content/info?id=${encodeURIComponent(contentId)}`);
+              if (info) mediaContentCache.set(contentId, info);
+            } catch {}
+          }
+          const ok = spendCoinsForDrama(uid, contentId, mediaId, info || {});
+          const user = getUser(uid);
+          console.log('[drama-buy]', uid, contentId || '-', mediaId || '-', ok ? 'ok' : 'fail', JSON.stringify(body).slice(0, 220));
+          sendJson(request, response, 200, encryptedResponse({
+            hasPaid: ok, unlocked: ok, success: ok, status: ok ? 1 : 0, payStatus: ok ? 1 : 0,
+            vidStatus: { hasPaid: ok }, wallet: user.wallet,
           }));
           return;
         }
@@ -1429,6 +1538,26 @@ function createHttpServer() {
         time: new Date().toISOString(),
         tip: '',
       });
+      return;
+    }
+
+    if ((request.method === 'GET' || request.method === 'HEAD') && pathname.startsWith('/api/app/media') && readOfficialToken()) {
+      const forwardParams = new URLSearchParams(searchParams);
+      forwardParams.delete('uid');
+      const query = forwardParams.toString() ? `?${forwardParams.toString()}` : '';
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      officialApiJson(`${pathname}${query}`)
+        .then((data) => {
+          if (pathname === '/api/app/media_content/info' && data && typeof data === 'object') {
+            const contentId = String(searchParams.get('id') || data.id || '');
+            if (contentId && !mediaContentCache.has(contentId)) mediaContentCache.set(contentId, data);
+          }
+          rewriteDramaPayload(data, uid);
+          sendJson(request, response, 200, encryptedResponse(data));
+        })
+        .catch(() => {
+          sendJson(request, response, 502, { code: 5020, msg: 'upstream unavailable', data: null });
+        });
       return;
     }
 
