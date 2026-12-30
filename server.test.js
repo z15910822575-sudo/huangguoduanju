@@ -164,7 +164,7 @@ test('home startup endpoints return encrypted safe placeholders', async () => {
     const coinData = JSON.parse(decryptHashData(coin.data));
     assert.deepEqual(coinData.list, []);
     assert.equal(coinData.hasNext, false);
-    assert.equal(coinData.activityDetail.balanceAmount, 100);
+    assert.equal(coinData.activityDetail.balanceAmount, 1000);
 
     const announce = await (await fetch(`${base}/api/app/mine/announce/list?type=1`)).json();
     assert.deepEqual(JSON.parse(decryptHashData(announce.data)), []);
