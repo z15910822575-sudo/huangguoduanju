@@ -14,12 +14,18 @@
 | GET /api/app/ping/domain | 应用域名与远程配置 | 200 成功，hash:true，本地安全空配置（无广告与外部链接） |
 | GET /api/app/ping/domain/refresh | 刷新应用配置 | 同上 |
 | GET /api/app/modules/list/v2 | 首页/频道模块 | 200 成功，hash:true，空模块列表 |
+| GET /api/app/vid/user/count | 用户观看计数 | 200 成功，hash:true，本地占位数据 |
+| GET /api/app/video_gold_coin/list | 金币视频列表 | 200 成功，hash:true，空列表 |
+| GET /api/app/mine/announce/list | 公告列表 | 200 成功，hash:true，空列表 |
+| GET /api/app/content/update-markers | 内容更新标记 | 200 成功，hash:true，空模块标记 |
+| GET /api/app/ping/checkMessageTip | 消息提示检查 | 200 成功，hash:true，newsTip=false |
+| GET /api/app/vid/home/new/list | 首页最新视频列表 | 200 成功，hash:true，空列表 |
 
 其他路径返回 404，未识别方法返回 405。不记录请求头、查询串或请求体。
 
 ## 未实现
 
-内容列表、视频详情、播放授权、支付、用户数据、CDN 资源等尚未实现。客户端登录并获取上述配置后可进入首页框架，但首页数据接口（如 `/api/app/vid/home/new/list`、`/api/app/content/update-markers`、`/api/app/mine/announce/list` 等）仍返回 404。客户端的解码逻辑支持 hash:false 时直接读取 data，hash:true 时先用 encryptKey 与响应中的 12 字节 nonce 派生 AES key/iv 做 AES-256-CBC/PKCS7 解密。登录响应结构按官方设备登录样本（129 个字段）构造，标识与令牌为本地生成，IM 外部配置已关闭。
+内容列表实际数据、视频详情、播放授权、支付、用户数据、CDN 资源等尚未实现。客户端登录并获取上述配置后可进入首页框架，但首页内容目前为空；后续视频详情、播放、搜索、短剧、社区、我的等页面接口尚未实现。客户端的解码逻辑支持 hash:false 时直接读取 data，hash:true 时先用 encryptKey 与响应中的 12 字节 nonce 派生 AES key/iv 做 AES-256-CBC/PKCS7 解密。登录响应结构按官方设备登录样本（129 个字段）构造，标识与令牌为本地生成，IM 外部配置已关闭。
 
 ## 测试与运行
 

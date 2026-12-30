@@ -150,21 +150,92 @@ function domainResponse() {
 function createHttpServer() {
   return http.createServer((request, response) => {
     let pathname;
+    let searchParams;
     try {
-      pathname = new URL(request.url, 'http://localhost').pathname;
+      const parsedUrl = new URL(request.url, 'http://localhost');
+      pathname = parsedUrl.pathname;
+      searchParams = parsedUrl.searchParams;
     } catch {
       request.resume();
       sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null });
       return;
     }
 
-    if (pathname === '/api/app/ping/domain' || pathname === '/api/app/ping/domain/refresh') {
+    if (pathname === '/api/app/ping/domain') {
       sendJson(request, response, 200, encryptedResponse(DOMAIN_CONFIG));
+      return;
+    }
+
+    if (pathname === '/api/app/ping/domain/refresh') {
+      const keys = searchParams.getAll('keys');
+      if (!keys.length) {
+        sendJson(request, response, 200, encryptedResponse(DOMAIN_CONFIG));
+        return;
+      }
+      const data = {};
+      for (const key of keys) {
+        if (key === 'paymentPopup') {
+          data.paymentPopup = {
+            paymentStatusPopup: DOMAIN_CONFIG.paymentStatusPopup,
+            ...DOMAIN_CONFIG.paymentStatusPopupConfig,
+          };
+        } else if (Object.prototype.hasOwnProperty.call(DOMAIN_CONFIG, key)) {
+          data[key] = DOMAIN_CONFIG[key];
+        }
+      }
+      sendJson(request, response, 200, encryptedResponse(data));
       return;
     }
 
     if (pathname === '/api/app/modules/list/v2') {
       sendJson(request, response, 200, encryptedResponse(MODULES_LIST));
+      return;
+    }
+
+    if (pathname === '/api/app/vid/user/count') {
+      sendJson(request, response, 200, encryptedResponse({ isCan: true, watchCount: 1, totalWatchCount: 3 }));
+      return;
+    }
+
+    if (pathname === '/api/app/video_gold_coin/list') {
+      sendJson(request, response, 200, encryptedResponse({
+        list: [],
+        activityDetail: {
+          startTime: '2026-11-06T00:00:00+08:00',
+          endTime: '2027-03-31T00:00:00+08:00',
+          balancePayment: false,
+          activityTime: '2026-11-06T00:00:00+08:00',
+          advanceAmount: 250,
+          balanceAmount: 100,
+          status: 0,
+          totalCount: 1000,
+        },
+        hasNext: false,
+        total: 0,
+      }));
+      return;
+    }
+
+    if (pathname === '/api/app/mine/announce/list') {
+      sendJson(request, response, 200, encryptedResponse([]));
+      return;
+    }
+
+    if (pathname === '/api/app/content/update-markers') {
+      sendJson(request, response, 200, encryptedResponse({
+        homeLatestAt: new Date().toISOString(),
+        modules: [],
+      }));
+      return;
+    }
+
+    if (pathname === '/api/app/ping/checkMessageTip') {
+      sendJson(request, response, 200, encryptedResponse({ newsTip: false }));
+      return;
+    }
+
+    if (pathname === '/api/app/vid/home/new/list') {
+      sendJson(request, response, 200, encryptedResponse({ videos: [], hasNext: false }));
       return;
     }
 

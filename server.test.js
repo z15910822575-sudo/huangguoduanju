@@ -147,6 +147,36 @@ test('app domain config and modules list return encrypted safe placeholders', as
   });
 });
 
+test('home startup endpoints return encrypted safe placeholders', async () => {
+  await withServer(async (base) => {
+    const count = await (await fetch(`${base}/api/app/vid/user/count`)).json();
+    assert.deepEqual(JSON.parse(decryptHashData(count.data)), { isCan: true, watchCount: 1, totalWatchCount: 3 });
+
+    const coin = await (await fetch(`${base}/api/app/video_gold_coin/list?pageNumber=1&pageSize=8`)).json();
+    const coinData = JSON.parse(decryptHashData(coin.data));
+    assert.deepEqual(coinData.list, []);
+    assert.equal(coinData.hasNext, false);
+    assert.equal(coinData.activityDetail.balanceAmount, 100);
+
+    const announce = await (await fetch(`${base}/api/app/mine/announce/list?type=1`)).json();
+    assert.deepEqual(JSON.parse(decryptHashData(announce.data)), []);
+
+    const markers = await (await fetch(`${base}/api/app/content/update-markers`)).json();
+    assert.deepEqual(JSON.parse(decryptHashData(markers.data)).modules, []);
+
+    const tip = await (await fetch(`${base}/api/app/ping/checkMessageTip`)).json();
+    assert.deepEqual(JSON.parse(decryptHashData(tip.data)), { newsTip: false });
+
+    const home = await (await fetch(`${base}/api/app/vid/home/new/list?pageSize=30&pageNumber=1&sortType=1`)).json();
+    assert.deepEqual(JSON.parse(decryptHashData(home.data)), { videos: [], hasNext: false });
+
+    const refresh = await (await fetch(`${base}/api/app/ping/domain/refresh?keys=paymentPopup&keys=paymentGuide`)).json();
+    const refreshData = JSON.parse(decryptHashData(refresh.data));
+    assert.equal(refreshData.paymentPopup.paymentStatusPopup, 'new_unpay');
+    assert.equal(refreshData.paymentGuide.enabled, false);
+  });
+});
+
 test('unsupported methods are rejected without accepting a body', async () => {
   await withServer(async (base) => {
     const response = await fetch(`${base}/ping/domain`, { method: 'POST', body: '{}' });
