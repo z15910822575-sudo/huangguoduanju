@@ -135,9 +135,14 @@ test('app domain config and modules list return encrypted safe placeholders', as
     const domainData = JSON.parse(decryptHashData(domain.data));
     assert.deepEqual(domainData.ads, { adsInfoList: [], announList: null });
     assert.equal(domainData.sourceList.length, 2);
-    assert.equal(domainData.sourceList[0].type, 'IMAGE');
-    assert.equal(domainData.sourceList[1].type, 'VID');
-    assert.equal(domainData.sourceList[1].domain[0].url, 'https://38.76.211.134');
+    assert.equal(domainData.sourceList[0].type, 'VID');
+    assert.deepEqual(domainData.sourceList[0].domain.map((item) => item.url), [
+      'https://mkkhsja.kuqawj.cn',
+      'https://j7u7g.com',
+      'https://sgdhsja.kuqawj.cn',
+    ]);
+    assert.equal(domainData.sourceList[1].type, 'IMAGE');
+    assert.equal(domainData.sourceList[1].domain[0].url, 'https://zzxcvb.kuqawj.cn');
     assert.equal(domainData.advanceStatus.activityStatus, false);
     assert.equal(domainData.paymentGuide.enabled, false);
 
@@ -175,8 +180,8 @@ test('home startup endpoints return encrypted safe placeholders', async () => {
     assert.equal(homeData.videos.length, 3);
     assert.equal(homeData.hasNext, false);
     assert.equal(homeData.videos[0].id, 'local-video-1');
-    assert.equal(homeData.videos[0].sourceURL, 'media/hls/test.m3u8');
-    assert.equal(homeData.videos[0].cover, 'media/cover.jpg');
+    assert.equal(homeData.videos[0].sourceURL, 'https://38.76.211.134/api/app/vid/h5/m3u8/media/hls/test.m3u8');
+    assert.equal(homeData.videos[0].cover, 'https://38.76.211.134/media/cover.jpg');
 
     const refresh = await (await fetch(`${base}/api/app/ping/domain/refresh?keys=paymentPopup&keys=paymentGuide`)).json();
     const refreshData = JSON.parse(decryptHashData(refresh.data));
@@ -193,7 +198,7 @@ test('video detail, local placeholder cover and HLS playback are served', async 
     const video = JSON.parse(decryptHashData(info.data));
     assert.equal(video.id, 'local-video-2');
     assert.equal(video.title, '测试短剧 第2集');
-    assert.equal(video.sourceURL, 'media/hls/test.m3u8');
+    assert.equal(video.sourceURL, 'https://38.76.211.134/api/app/vid/h5/m3u8/media/hls/test.m3u8');
 
     const fallback = await (await fetch(`${base}/api/app/vid/info?videoID=missing`)).json();
     assert.equal(JSON.parse(decryptHashData(fallback.data)).id, 'local-video-1');

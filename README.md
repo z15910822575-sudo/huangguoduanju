@@ -11,7 +11,7 @@
 | GET /ping/domain/refresh | 刷新域名配置 | 同上 |
 | GET /api/app/ping/check | 应用连通性检查 | 200 成功，hash:true，AES-256-CBC 加密 `{"response":"pong"}` |
 | POST /api/app/mine/login | 设备登录 | 200 成功，hash:true，返回本地测试用户资料（uid=1000001） |
-| GET /api/app/ping/domain | 应用域名与远程配置 | 200 成功，hash:true，本地安全空配置（无广告与外部链接） |
+| GET /api/app/ping/domain | 应用域名与远程配置 | 200 成功，hash:true，保留官方 IMAGE/VID CDN 源（zzxcvb.kuqawj.cn、mkkhsja.kuqawj.cn、j7u7g.com、sgdhsja.kuqawj.cn），其余为本地安全空配置 |
 | GET /api/app/ping/domain/refresh | 刷新应用配置 | 同上 |
 | GET /api/app/modules/list/v2 | 首页/频道模块 | 200 成功，hash:true，空模块列表 |
 | GET /api/app/vid/user/count | 用户观看计数 | 200 成功，hash:true，本地占位数据 |
@@ -29,7 +29,7 @@
 
 ## 未实现
 
-真实短剧内容、正式视频详情/播放授权、支付、用户数据、评论收藏分享、搜索、短剧、社区、我的等接口尚未实现。当前首页展示 3 条本地占位视频，点击可进入详情页并由本地测试 HLS 播放 4 秒彩条占位视频。客户端的解码逻辑支持 hash:false 时直接读取 data，hash:true 时先用 encryptKey 与响应中的 12 字节 nonce 派生 AES key/iv 做 AES-256-CBC/PKCS7 解密。登录响应结构按官方设备登录样本（129 个字段）构造，标识与令牌为本地生成，IM 外部配置已关闭。
+真实短剧内容、正式视频详情/播放授权、支付、用户数据、评论收藏分享、搜索、短剧、社区、我的等接口尚未实现。当前首页展示 3 条本地占位视频，点击可进入详情页并由本地测试 HLS 播放 4 秒彩条占位视频。CDN sourceList 保持官方 VID/IMAGE 源不变，本地占位封面与视频使用指向 https://38.76.211.134 的绝对地址，不修改 CDN 配置。客户端的解码逻辑支持 hash:false 时直接读取 data，hash:true 时先用 encryptKey 与响应中的 12 字节 nonce 派生 AES key/iv 做 AES-256-CBC/PKCS7 解密。登录响应结构按官方设备登录样本（129 个字段）构造，标识与令牌为本地生成，IM 外部配置已关闭。
 
 ## 测试与运行
 
