@@ -640,7 +640,7 @@ function createHttpServer() {
       return;
     }
 
-    const playbackMatch = pathname.match(/^\/api\/app\/vid\/h5\/m3u8\/v\/([A-Za-z0-9_-]+)$/);
+    const playbackMatch = pathname.match(/^\/api\/app\/vid\/(?:h5\/)?m3u8\/v\/([A-Za-z0-9_-]+)$/);
     if (playbackMatch) {
       const videoId = decodeURIComponent(playbackMatch[1]);
       const uid = Number(searchParams.get('uid') || DEFAULT_UID);
@@ -669,10 +669,13 @@ function createHttpServer() {
       return;
     }
 
-    if (pathname === '/api/app/vid/h5/m3u8' || pathname.startsWith('/api/app/vid/h5/m3u8/')) {
-      const localTestPath = pathname.startsWith('/api/app/vid/h5/m3u8/media/hls/');
-      if (!localTestPath && pathname !== '/api/app/vid/h5/m3u8') {
-        const rest = pathname.slice('/api/app/vid/h5/m3u8/'.length);
+    const isM3u8Path = pathname === '/api/app/vid/h5/m3u8' || pathname.startsWith('/api/app/vid/h5/m3u8/')
+      || pathname === '/api/app/vid/m3u8' || pathname.startsWith('/api/app/vid/m3u8/');
+    if (isM3u8Path) {
+      const m3u8Prefix = pathname.startsWith('/api/app/vid/h5/m3u8') ? '/api/app/vid/h5/m3u8' : '/api/app/vid/m3u8';
+      const localTestPath = pathname.startsWith(`${m3u8Prefix}/media/hls/`);
+      if (!localTestPath && pathname !== m3u8Prefix) {
+        const rest = pathname.slice(m3u8Prefix.length + 1);
         if (!/^[A-Za-z0-9._~/-]+\.m3u8$/.test(rest)) {
           sendJson(request, response, 404, { code: 4040, msg: '接口尚未实现', data: null });
           return;
@@ -681,7 +684,7 @@ function createHttpServer() {
         const qs = new URLSearchParams(searchParams);
         if (token) qs.set('token', token);
         qs.set('c', OFFICIAL_CDN_HOSTS[0]);
-        officialFetch(`/api/app/vid/h5/m3u8/${rest}?${qs.toString()}`, false)
+        officialFetch(`${m3u8Prefix}/${rest}?${qs.toString()}`, false)
           .then((raw) => {
             response.writeHead(200, {
               'content-type': 'application/vnd.apple.mpegurl',
