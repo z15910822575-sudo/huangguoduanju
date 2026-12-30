@@ -165,12 +165,12 @@ function getUser(uid = DEFAULT_UID) {
 }
 
 function isVideoUnlocked(uid, videoId) {
-  if (isPresaleOpened(uid)) return true;
+  if (isPresaleOpened(uid) || isVipActive(uid)) return true;
   return Boolean(getUser(uid).unlocks[videoId]);
 }
 
 function spendCoinsForVideo(uid, videoId, info = {}) {
-  if (isPresaleOpened(uid)) return true;
+  if (isPresaleOpened(uid) || isVipActive(uid)) return true;
   const user = getUser(uid);
   if (user.unlocks[videoId]) return true;
   const price = VIDEO_PRICE_COINS;
@@ -499,7 +499,7 @@ function makeLocalToken(payload, secret) {
 }
 
 function buildLoginProfile(body, request) {
-  const uid = 1000001;
+  const uid = Number((body && body.uid) || DEFAULT_UID);
   const now = new Date();
   const nowIso = now.toISOString();
   const devID = typeof body.devID === 'string' ? body.devID : '';
@@ -509,7 +509,7 @@ function buildLoginProfile(body, request) {
   const ver = typeof body.ver === 'string' ? body.ver : '2.0.2';
   const registerIP = String(request.headers['x-forwarded-for'] || request.socket.remoteAddress || '').split(',')[0].trim();
   const puc = Buffer.from(JSON.stringify({ appID: 1, uid })).toString('base64');
-  return {
+  const profile = {
     ...LOGIN_PROFILE_BASE,
     webToken: makeLocalToken({ exp: Math.floor(now.getTime() / 1000) + 7 * 86400, iat: Math.floor(now.getTime() / 1000), uid }, 'hg-drama-local-web'),
     appStoreCode: JSON.stringify({ puc }),
@@ -536,6 +536,18 @@ function buildLoginProfile(body, request) {
     tid: `${now.getTime()}local`,
     districtCode: 'hgwebcom',
   };
+  const vip = getVipState(uid);
+  if (isVipActive(uid)) {
+    const expireIso = new Date(vip.expireAt).toISOString();
+    profile.isVip = true;
+    profile.vipLevel = Number(vip.level || 1);
+    profile.vipName = vip.name || 'VIP会员';
+    profile.vipExpireDate = expireIso;
+    profile.goldVideoFreeExpire = expireIso;
+    profile.goldVideoFreeLimit = Number(vip.goldVideoFreeLimit || 0);
+    profile.allGoldVideoFree = Boolean(vip.allGoldVideoFree);
+  }
+  return profile;
 }
 
 function readJsonBody(request, limit = 65536) {
@@ -628,6 +640,40 @@ function getPresaleState(uid = DEFAULT_UID) {
 }
 function isPresaleOpened(uid = DEFAULT_UID) {
   return Number(getPresaleState(uid).status || 0) >= 2;
+}
+function getVipState(uid = DEFAULT_UID) {
+  const user = getUser(uid);
+  if (!user.vip || typeof user.vip !== 'object') {
+    user.vip = { level: 0, name: '', expireAt: 0, productID: '', allGoldVideoFree: false, goldVideoFreeLimit: 0, updatedAt: null };
+  }
+  return user.vip;
+}
+function isVipActive(uid = DEFAULT_UID) {
+  const vip = getVipState(uid);
+  return Number(vip.level || 0) > 0 && Number(vip.expireAt || 0) > Date.now();
+}
+function findVipProduct(productID) {
+  for (const group of (LOCAL_VIP_PRODUCT.list || [])) {
+    for (const item of (group.list || [])) {
+      if (item && String(item.productID) === String(productID)) return item;
+    }
+  }
+  return null;
+}
+function activateVip(uid, product) {
+  const vip = getVipState(uid);
+  const now = Date.now();
+  const days = Math.max(1, Number(product.duration || 1));
+  const base = Number(vip.expireAt || 0) > now ? Number(vip.expireAt) : now;
+  vip.level = Number(product.vipLevel || 1);
+  vip.name = String(product.productName || product.newName || 'VIP会员');
+  vip.expireAt = base + days * 86400000;
+  vip.productID = String(product.productID || '');
+  vip.allGoldVideoFree = Boolean(product.allGoldVideoFree);
+  vip.goldVideoFreeLimit = Number(product.goldVideoFreeLimit || 9999999);
+  vip.updatedAt = new Date(now).toISOString();
+  saveAppState();
+  return vip;
 }
 function buildPresaleAdvanceStatus(uid = DEFAULT_UID) {
   const state = getPresaleState(uid);
@@ -1080,7 +1126,8 @@ function createHttpServer() {
     }
 
     if (pathname === '/api/app/mine/info') {
-      sendEncrypted(request, response, buildLoginProfile({}, request));
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      sendEncrypted(request, response, buildLoginProfile({ uid }, request));
       return;
     }
 
@@ -1218,6 +1265,22 @@ function createHttpServer() {
             payUrl, url: payUrl, qrCode: '',
             advanceStatus: buildPresaleAdvanceStatus(uid),
             wallet: getUser(uid).wallet,
+          }));
+          return;
+        }
+        const vipProduct = productID ? findVipProduct(productID) : null;
+        if (vipProduct && Number(vipProduct.productType) === 0) {
+          const vip = activateVip(uid, vipProduct);
+          const orderId = `VIP${Date.now()}`;
+          const payUrl = `${LOCAL_PUBLIC_BASE}/pay/mock/${orderId}`;
+          const profile = buildLoginProfile({ uid }, request);
+          console.log('[vip-buy]', uid, vipProduct.productID, vip.level, vip.name);
+          sendJson(request, response, 200, encryptedResponse({
+            hasPaid: true, unlocked: true, success: true, status: 1, payStatus: 1,
+            payType: 'online_pay', orderId, orderNo: orderId, payUrl, url: payUrl, qrCode: '',
+            isVip: true, vipLevel: Number(vip.level || 1), vipName: vip.name,
+            vipExpireDate: new Date(vip.expireAt).toISOString(), vip,
+            userInfo: profile, wallet: getUser(uid).wallet,
           }));
           return;
         }
