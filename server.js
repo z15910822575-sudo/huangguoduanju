@@ -319,7 +319,7 @@ function parseSegmentPlan(videoId, text) {
 function buildPlaylistForAccess(text, info, videoId, uid, mode) {
   const plan = parseSegmentPlan(videoId, text);
   const ticket = signPlaybackTicket(uid, videoId, mode);
-  const proxyUrl = (index) => `${LOCAL_PUBLIC_BASE}/api/app/vid/seg/${encodeURIComponent(videoId)}/${index}?uid=${uid}&vid=${encodeURIComponent(videoId)}&mode=${mode}&ticket=${ticket}`;
+  const proxyUrl = (index) => `${LOCAL_PUBLIC_BASE}/api/app/vid/seg/${encodeURIComponent(videoId)}/${index}.ts?uid=${uid}&vid=${encodeURIComponent(videoId)}&mode=${mode}&ticket=${ticket}`;
   const localKeyLine = `#EXT-X-KEY:METHOD=AES-128,URI="/api/app/vid/${plan.keyType}",IV=0x00000000000000000000000000000000`;
   const lines = text.split(/\r?\n/);
   if (mode === 'preview') {
@@ -758,7 +758,7 @@ function createHttpServer() {
       return;
     }
 
-    const segMatch = pathname.match(/^\/api\/app\/vid\/seg\/([A-Za-z0-9_-]+)\/(\d+)$/);
+    const segMatch = pathname.match(/^\/api\/app\/vid\/seg\/([A-Za-z0-9_-]+)\/(\d+)(?:\.ts)?$/);
     if (segMatch) {
       if (!verifyPlaybackTicket(searchParams)) {
         sendJson(request, response, 403, { code: 4030, msg: 'forbidden', data: null });
