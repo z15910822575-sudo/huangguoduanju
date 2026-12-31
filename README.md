@@ -167,3 +167,11 @@ systemd 单元使用临时用户并仅绑定回环地址。TLS 由现有 Caddy �
 - 官方 `/api/app/vid/ranking` 当前返回 `{list:null,hasNext:false}`，导致客户端排行榜页空白。新增本地兜底：优先返回官方列表；官方为空时取官方首页真实视频（`/api/app/vid/home/new/list?pageNumber=1&pageSize=50`），按顺序写入 `vidStatus.todayRank` 排名（1~50），按客户端 `pageNumber`/`pageSize` 分页返回 `{list,hasNext}`。
 - 排行榜视频通过 `rewriteContentVideos` 改写为本地播放地址 `/api/app/vid/m3u8/v/<vid>.m3u8`，并保留本地解锁/VIP 状态。
 - 验证：`node --check server.js` 通过；`/api/app/vid/ranking` 第 1 页返回 20 条、`hasNext:true`、首条 `todayRank=1` 且播放地址为本地 m3u8；第 2 页 `pageSize=10` 返回 10 条且首条 `todayRank=11`；`hg-drama-api` 为 `active`。
+
+## 2026-12-31 公告、更新标记与下载地址接入真实数据
+
+- 修复 `GET /api/app/mine/announce/list`：此前固定返回 `[]`，导致公告/消息页无内容；现转发官方公告接口，线上已返回 1 条官方公告（失败时回退空数组）。
+- 修复 `GET /api/app/content/update-markers`：此前固定 `modules:[]`，现转发官方模块更新时间标记，首页/短剧模块更新检测可正常使用（失败时回退旧结构）。
+- 修复 `GET /api/app/ping/store_url`：此前返回空对象，官方实际返回字符串下载地址；现转发官方地址（类型保持字符串，失败时回退 `https://hgdj2.cyou/`）。
+- 复查剩余配置差异：`advanceStatus` 动态状态由本地 `/product/advanceStatus` 控制、`paymentStatusPopup`/`paymentGuide` 保持本地禁用策略、`recommendVipIds` 中商品 ID 不在本地会员商品列表内暂不启用、`broadcast` 需要长连接广播暂不开启。
+- 验证：`node --check server.js` 通过；线上 `/api/app/mine/announce/list` 返回 1 条公告，`/api/app/content/update-markers` 返回官方 `modules` 标记，`/api/app/ping/store_url` 返回官方字符串地址；`hg-drama-api` 为 `active`。

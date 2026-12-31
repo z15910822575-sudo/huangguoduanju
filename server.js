@@ -2874,15 +2874,27 @@ function createHttpServer() {
     }
 
     if (pathname === '/api/app/mine/announce/list') {
+      if (readOfficialToken()) {
+        const query = request.url.includes('?') ? request.url.slice(request.url.indexOf('?')) : '';
+        officialApiJson('/api/app/mine/announce/list' + query)
+          .then((data) => sendJson(request, response, 200, encryptedResponse(Array.isArray(data) ? data : [])))
+          .catch(() => sendJson(request, response, 200, encryptedResponse([])));
+        return;
+      }
       sendJson(request, response, 200, encryptedResponse([]));
       return;
     }
 
     if (pathname === '/api/app/content/update-markers') {
-      sendJson(request, response, 200, encryptedResponse({
-        homeLatestAt: new Date().toISOString(),
-        modules: [],
-      }));
+      const fallback = { homeLatestAt: new Date().toISOString(), modules: [] };
+      if (readOfficialToken()) {
+        const query = request.url.includes('?') ? request.url.slice(request.url.indexOf('?')) : '';
+        officialApiJson('/api/app/content/update-markers' + query)
+          .then((data) => sendJson(request, response, 200, encryptedResponse(data && typeof data === 'object' && !Array.isArray(data) ? data : fallback)))
+          .catch(() => sendJson(request, response, 200, encryptedResponse(fallback)));
+        return;
+      }
+      sendJson(request, response, 200, encryptedResponse(fallback));
       return;
     }
 
@@ -4395,7 +4407,14 @@ function createHttpServer() {
     }
 
     if (pathname === '/api/app/ping/store_url') {
-      sendEncrypted(request, response, { url: '', storeUrl: '', androidUrl: '', iosUrl: '' });
+      if (readOfficialToken()) {
+        const query = request.url.includes('?') ? request.url.slice(request.url.indexOf('?')) : '';
+        officialApiJson('/api/app/ping/store_url' + query)
+          .then((data) => sendJson(request, response, 200, encryptedResponse(typeof data === 'string' ? data : ((data && (data.url || data.storeUrl)) || 'https://hgdj2.cyou/'))))
+          .catch(() => sendJson(request, response, 200, encryptedResponse('https://hgdj2.cyou/')));
+        return;
+      }
+      sendJson(request, response, 200, encryptedResponse('https://hgdj2.cyou/'));
       return;
     }
 
