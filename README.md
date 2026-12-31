@@ -4,6 +4,14 @@
 
 ## 最近更新
 
+### 2026-12-31：内容浏览与播放链路统一改写
+
+- 新增通用内容改写函数 `rewriteContentVideos`：递归识别视频对象（`newsType=SP`、存在 `sourceURL`/`h265Url` 等），统一改写到本地播放地址并补齐 `downloadUrl`、`h265DownloadUrl`、`m3u8`、`m3u8Url` 与 `downloadAllow: 1`。
+- 接入范围：首页模块 `/api/app/modules/list/v2`、通用 `/api/app/*` GET 内容代理、社区推荐 `/api/app/vid/community/recommend`，以及收藏/点赞列表使用的 `socialResolveVideo` 缓存视频。
+- 自动跳过图集（`newsType=IMG`）、短剧媒体/内容对象（含 `mediaType`、`videoUrl`、`previewVideoUrl`）和本地测试视频，避免误改图片地址或短剧字段。
+- 新增内容搜索 POST 代理：`/api/app/search/list`、`/api/app/vid/library/search`、`/api/app/media/search`、`/api/app/media/library/search`，转发官方接口后同样执行短剧与视频地址改写。
+- 已验证 `/api/app/recommend/vid/list` 返回视频的 `sourceURL` 与下载地址全部指向 `https://38.76.211.134`，搜索 POST 可正常返回加密响应。
+
 ### 2026-12-31：支付类型与下载能力
 
 - 支付响应补齐客户端分流字段：`/api/app/mine/recharge`、`/api/app/mine/topay`、`/api/app/product/buy` 的在线支付分支返回 `mode: "url"` 与 `payType: "online_pay"`，客户端跳转本地模拟支付页，不再提示“没有找到支付类型的SDK”。
@@ -26,6 +34,8 @@
 | GET `/api/app/modules/list/v2` | 首页/频道模块 | 转发官方模块并改写本地播放地址 |
 | GET `/api/app/vid/home/new/list` | 首页最新视频列表 | 转发官方分页列表，补齐本地下载地址 |
 | GET `/api/app/vid/info` | 视频详情 | 转发官方视频详情，补齐本地播放与下载地址 |
+| POST `/api/app/search/list`、`/vid/library/search` | 视频搜索/片库搜索 | 转发官方 POST 搜索请求并改写视频播放与下载地址 |
+| POST `/api/app/media/search`、`/media/library/search` | 短剧搜索/片库搜索 | 转发官方短剧搜索并同步权益与播放字段 |
 | GET `/api/app/vid/m3u8/v/:id.m3u8` | HLS 播放列表 | 官方 CDN 分片由服务端解密后按本地密钥重新加密下发，支持预览/完整模式 |
 | GET `/api/app/vid/seg/:vid/:index.ts` | HLS 加密分片 | 校验 `uid`、`vid`、`mode`、`ticket` 后下发 |
 | GET `/api/app/vid/key/sec`、`/m3u8sec`、`/key/m3u8sec` | HLS 解密密钥 | 返回 16 字节密钥，播放列表鉴权参数校验 |

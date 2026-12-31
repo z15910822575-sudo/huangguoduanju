@@ -104,6 +104,36 @@ async function officialApiJson(pathname) {
   return data;
 }
 
+async function officialApiJsonPost(pathname, body) {
+  const token = readOfficialToken();
+  if (!token) throw new Error('official token missing');
+  const headers = {
+    'user-agent': 'Dart/3.10 (dart:io)',
+    'accept-encoding': 'identity',
+    authorization: token,
+    device: 'android',
+    devicemodel: '24129PN74C',
+    sid: '452c62ef789f4fdd8781f49714425278',
+    'x-api-key': `timestamp=${Math.floor(Date.now() / 1000)};sign=0000000000000000000000000000000000000000;nonce=${crypto.randomUUID()}`,
+    'x-user-agent': OFFICIAL_X_USER_AGENT,
+    'content-type': 'application/json',
+  };
+  const response = await fetch(`${OFFICIAL_API_BASE}${pathname}`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body || {}),
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!response.ok) throw new Error(`official HTTP ${response.status}`);
+  const raw = Buffer.from(await response.arrayBuffer());
+  const wrapper = JSON.parse(raw.toString('utf8'));
+  const data = wrapper.hash && typeof wrapper.data === 'string'
+    ? JSON.parse(decryptHashData(wrapper.data))
+    : wrapper.data;
+  if (!data) throw new Error('official empty data');
+  return data;
+}
+
 const VIDEO_PRICE_COINS = 10;
 const DEFAULT_UID = 1000001;
 const KEY_TICKET_SECRET = 'hg-drama-local-play-ticket-v1';
@@ -661,6 +691,40 @@ function socialRewritePayload(value, uid = DEFAULT_UID, depth = 0) {
   return value;
 }
 
+function isPlayableVideoObject(item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+  if (typeof item.id !== 'string' || !item.id || String(item.id).startsWith('local-video')) return false;
+  if (item.mediaType || item.videoUrl || item.previewVideoUrl) return false;
+  if (item.newsType === 'IMG') return false;
+  if (item.newsType === 'SP') return true;
+  if (typeof item.sourceURL === 'string' && item.sourceURL) return true;
+  if (typeof item.h265Url === 'string' && item.h265Url) return true;
+  return false;
+}
+
+function rewriteContentVideos(value, uid = DEFAULT_UID, depth = 0) {
+  if (!value || typeof value !== 'object' || depth > 8) return value;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      const item = value[i];
+      if (isPlayableVideoObject(item)) {
+        try { Object.assign(item, withLocalPlayback(item, uid)); } catch {}
+        continue;
+      }
+      rewriteContentVideos(item, uid, depth + 1);
+    }
+    return value;
+  }
+  if (isPlayableVideoObject(value)) {
+    try { Object.assign(value, withLocalPlayback(value, uid)); } catch {}
+  }
+  for (const key of Object.keys(value)) {
+    const child = value[key];
+    if (child && typeof child === 'object') rewriteContentVideos(child, uid, depth + 1);
+  }
+  return value;
+}
+
 function socialCommentView(item, viewerUid = DEFAULT_UID) {
   const viewer = socialUser(viewerUid);
   const liked = Boolean(viewer.likes[item.id]);
@@ -785,11 +849,11 @@ function socialResolveVideo(videoId, uid = DEFAULT_UID) {
   const post = socialLocalPost(id);
   if (post) return socialLocalPostVideo(post, uid);
   const cached = videoInfoCache.get(id);
-  if (cached && cached.data) return socialApplyVideo({ ...cached.data }, uid);
+  if (cached && cached.data) return withLocalPlayback({ ...cached.data }, uid);
   const cachedPlayback = playbackInfoCache.get(id);
   if (cachedPlayback) return socialApplyVideo({ ...cachedPlayback }, uid);
   const home = HOME_VIDEOS.find((item) => item.id === id);
-  if (home) return socialApplyVideo({ ...home }, uid);
+  if (home) return String(home.id).startsWith('local-video') ? socialApplyVideo({ ...home }, uid) : withLocalPlayback({ ...home }, uid);
   return socialApplyVideo({ id, title: '已保存内容', cover: '', coverThumb: '', playTime: 0, vidStatus: {} }, uid);
 }
 
@@ -1904,18 +1968,25 @@ function createHttpServer() {
     }
 
     if (pathname === '/api/app/modules/list/v2') {
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
       if (readOfficialToken()) {
         const query = request.url.includes('?') ? request.url.slice(request.url.indexOf('?')) : '';
         officialApiJson(`/api/app/modules/list/v2${query}`)
           .then((modules) => {
-            sendJson(request, response, 200, encryptedResponse(modules || MODULES_LIST));
+            const data = rewriteContentVideos(modules || JSON.parse(JSON.stringify(MODULES_LIST)), uid);
+            socialRewritePayload(data, uid);
+            sendJson(request, response, 200, encryptedResponse(data));
           })
           .catch(() => {
-            sendJson(request, response, 200, encryptedResponse(MODULES_LIST));
+            const fallback = rewriteContentVideos(JSON.parse(JSON.stringify(MODULES_LIST)), uid);
+            socialRewritePayload(fallback, uid);
+            sendJson(request, response, 200, encryptedResponse(fallback));
           });
         return;
       }
-      sendJson(request, response, 200, encryptedResponse(MODULES_LIST));
+      const fallback = rewriteContentVideos(JSON.parse(JSON.stringify(MODULES_LIST)), uid);
+      socialRewritePayload(fallback, uid);
+      sendJson(request, response, 200, encryptedResponse(fallback));
       return;
     }
 
@@ -2534,7 +2605,7 @@ function createHttpServer() {
         officialApiJson(`${pathname}${query}`)
           .then((data) => {
             const sourceList = Array.isArray(data && data.list) ? data.list : (Array.isArray(data && data.videos) ? data.videos : (Array.isArray(data && data.vInfos) ? data.vInfos : []));
-            const official = sourceList.filter((v) => v && v.id).map((v) => socialApplyVideo(v, uid));
+            const official = sourceList.filter((v) => v && v.id).map((v) => socialApplyVideo(rewriteContentVideos(v, uid), uid));
             const list = [...localVideos, ...official];
             sendJson(request, response, 200, encryptedResponse({ ...(data && typeof data === 'object' && !Array.isArray(data) ? data : {}), list, videos: list, vInfos: list, hasNext: Boolean(data && data.hasNext), total: list.length }));
           })
@@ -2922,6 +2993,32 @@ function createHttpServer() {
       return;
     }
 
+    if (request.method === 'POST' && readOfficialToken() && (
+      pathname === '/api/app/search/list'
+      || pathname === '/api/app/vid/library/search'
+      || pathname === '/api/app/media/search'
+      || pathname === '/api/app/media/library/search'
+    )) {
+      readJsonBody(request).then(async (body) => {
+        const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+        const payload = body && typeof body === 'object' && !Array.isArray(body) ? { ...body } : {};
+        delete payload.uid;
+        const forwardParams = new URLSearchParams(searchParams);
+        forwardParams.delete('uid');
+        const query = forwardParams.toString() ? `?${forwardParams.toString()}` : '';
+        try {
+          const data = await officialApiJsonPost(`${pathname}${query}`, payload);
+          if (pathname.startsWith('/api/app/media')) rewriteDramaPayload(data, uid);
+          rewriteContentVideos(data, uid);
+          socialRewritePayload(data, uid);
+          sendJson(request, response, 200, encryptedResponse(data));
+        } catch {
+          sendJson(request, response, 502, { code: 5020, msg: 'upstream unavailable', data: null });
+        }
+      }).catch(() => sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null }));
+      return;
+    }
+
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       request.resume();
       response.setHeader('allow', 'GET, HEAD');
@@ -2977,6 +3074,7 @@ function createHttpServer() {
       officialApiJson(`${pathname}${query}`)
         .then((data) => {
           const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+          rewriteContentVideos(data, uid);
           socialRewritePayload(data, uid);
           sendJson(request, response, 200, encryptedResponse(data));
         })
