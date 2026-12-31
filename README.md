@@ -231,3 +231,9 @@ systemd 单元使用临时用户并仅绑定回环地址。TLS 由现有 Caddy �
 - 复查 AI 接口：`ai/mod/list`、`ai/mod/v2/list` 正常返回模型/分类；任务、积分、签到、钱包、账单、邀请、会员商品接口均有数据。
 - 记录：单个视频 `66fde468ea4fb7e3f6bd8f5a` 的 m3u8 仍返回 502（上游片源/CDN 问题，非路由问题）；`/api/app/aimatev2/url` 官方上游暂不可用。
 - 验证：`node --check server.js` 通过，`hg-drama-api` 为 `active`。
+
+## 2026-12-31 修复至尊卡直播权益未生效
+
+- 问题原因：会员购买/发放只写入 `vip`，登录资料 `buildLoginProfile` 仅回填 `isVip/vipLevel/vipName/vipExpireDate` 等字段，`broadcastExpire` 一直保持默认 `0001-01-01T00:00:00Z`，`hasWhoringCard` 与 `whoringCard.hasWhoringCard` 一直为 `false`；客户端直播页按直播权益字段判断时，持有至尊永久卡仍被当作未解锁直播。
+- 修复：`buildLoginProfile` 对有效会员同步回填 `broadcastExpire = vipExpireDate`、`hasWhoringCard = true`、`whoringCard = {hasWhoringCard:true, detailInfo:[]}`；会员过期或关闭后自动恢复默认值，不影响普通账号。
+- 验证：`node --check server.js` 通过；本地构造 `1000001`（至尊永久卡）登录资料返回 `broadcastExpire=5312-06-15T01:15:24.443Z`、`hasWhoringCard=true`、`whoringCard.hasWhoringCard=true`；非会员账号仍为默认未解锁；线上部署后登录主账号 `1000001` 验证字段已生效，直播模块/主播列表/观看接口正常，`hg-drama-api` 为 `active`。

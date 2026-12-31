@@ -1896,6 +1896,9 @@ function buildLoginProfile(body, request) {
     profile.goldVideoFreeExpire = expireIso;
     profile.goldVideoFreeLimit = Number(vip.goldVideoFreeLimit || 0);
     profile.allGoldVideoFree = Boolean(vip.allGoldVideoFree);
+    profile.broadcastExpire = expireIso;
+    profile.hasWhoringCard = true;
+    profile.whoringCard = { hasWhoringCard: true, detailInfo: [] };
   }
   return profile;
 }
