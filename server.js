@@ -4481,6 +4481,52 @@ function createHttpServer() {
       return;
     }
 
+    if (pathname === '/api/app/vid/ranking') {
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      const pageNumber = Math.max(1, parseInt(searchParams.get('pageNumber') || '1', 10) || 1);
+      const pageSize = Math.min(50, Math.max(1, parseInt(searchParams.get('pageSize') || '20', 10) || 20));
+      const forwardParams = new URLSearchParams(searchParams);
+      forwardParams.delete('uid');
+      const query = forwardParams.toString() ? '?' + forwardParams.toString() : '';
+      const loadFallback = async () => {
+        const home = await officialApiJson('/api/app/vid/home/new/list?pageNumber=1&pageSize=50');
+        const raw = Array.isArray(home && home.videos) ? home.videos : (Array.isArray(home && home.list) ? home.list : []);
+        const all = raw.filter((v) => v && (v.id || v.vidId)).map((v, idx) => {
+          const item = { ...v, id: String(v.id || v.vidId) };
+          item.vidStatus = { ...(item.vidStatus && typeof item.vidStatus === 'object' ? item.vidStatus : {}), todayRank: idx + 1 };
+          return item;
+        });
+        const start = (pageNumber - 1) * pageSize;
+        return { list: all.slice(start, start + pageSize), hasNext: start + pageSize < all.length };
+      };
+      const sendRanking = (data) => {
+        rewriteContentVideos(data, uid);
+        sendJson(request, response, 200, encryptedResponse(data));
+      };
+      if (!readOfficialToken()) {
+        sendJson(request, response, 200, encryptedResponse({ list: [], hasNext: false }));
+        return;
+      }
+      officialApiJson(pathname + query)
+        .then(async (data) => {
+          if (data && typeof data === 'object' && !Array.isArray(data) && Array.isArray(data.list) && data.list.length) {
+            sendRanking(data);
+            return;
+          }
+          const fallback = await loadFallback();
+          sendRanking({ ...(data && typeof data === 'object' && !Array.isArray(data) ? data : {}), list: fallback.list, hasNext: fallback.hasNext });
+        })
+        .catch(async () => {
+          try {
+            const fallback = await loadFallback();
+            sendRanking({ list: fallback.list, hasNext: fallback.hasNext });
+          } catch {
+            sendJson(request, response, 200, encryptedResponse({ list: [], hasNext: false }));
+          }
+        });
+      return;
+    }
+
     if ((request.method === 'GET' || request.method === 'HEAD') && readOfficialToken() && pathname.startsWith('/api/app/')) {
       const query = request.url.includes('?') ? request.url.slice(request.url.indexOf('?')) : '';
       officialApiJson(`${pathname}${query}`)

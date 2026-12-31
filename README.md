@@ -161,3 +161,9 @@ systemd 单元使用临时用户并仅绑定回环地址。TLS 由现有 Caddy �
 - 补齐 `DOMAIN_CONFIG` 中缺失或为空的官方展示配置：`jgArea`（精选区 5 项）、`hotSearchTerms`（8 个热搜词）、`searchHintWord`（7 个搜索提示词）、`bannerJump`/`bannerJumpList`（升级横幅）、`advancePage`（预售页背景/按钮素材）、`shortDramaEntryPopupEnabled`、`personalCenterBackground`、`signIcon`、`darkWebImg`/`darkWebIconName`、`darkWebVipName`/`privateZoneVipName`、`ads`、`louFengH5`、`dataBuriedPoint`、`qmdlUrl`、`aiMateH5`、`returnSaleVipIds`、`reportUrl`、`reportSdkConfig`、`aiSwitchConf`，并将 `sourceList` 对齐官方完整类型（含 FAQ、GUIDE、AppStore、TELEGRAM、WELFARE、ACT、PROXYRULE、SHARE、LAND、QRCODE、preSaleBgImg、AUDIO），官方 CDN 线路保持不变。
 - 保留本地支付/预售逻辑：`advanceStatus` 仍由本地 `/api/app/product/advanceStatus` 动态返回，`paymentStatusPopup`/`paymentGuide` 等支付引导配置未改动。
 - 验证：`node --check server.js` 通过；`/api/app/ping/domain` 返回 `jgArea=5`、`hotSearchTerms=8`、`advancePage.pageBackground` 非空、`bannerJumpList=2`、`sourceList` 含 15 种类型；`/api/app/video_gold_coin/list` 返回 `total=8, list=8` 且首条播放地址指向本地 `/api/app/vid/m3u8/v/<vid>.m3u8`；短剧 `media/drama/home` 仍返回 `banners=20, grid=20`；服务 `hg-drama-api` 为 `active`。
+
+## 2026-12-31 排行榜接口本地兜底
+
+- 官方 `/api/app/vid/ranking` 当前返回 `{list:null,hasNext:false}`，导致客户端排行榜页空白。新增本地兜底：优先返回官方列表；官方为空时取官方首页真实视频（`/api/app/vid/home/new/list?pageNumber=1&pageSize=50`），按顺序写入 `vidStatus.todayRank` 排名（1~50），按客户端 `pageNumber`/`pageSize` 分页返回 `{list,hasNext}`。
+- 排行榜视频通过 `rewriteContentVideos` 改写为本地播放地址 `/api/app/vid/m3u8/v/<vid>.m3u8`，并保留本地解锁/VIP 状态。
+- 验证：`node --check server.js` 通过；`/api/app/vid/ranking` 第 1 页返回 20 条、`hasNext:true`、首条 `todayRank=1` 且播放地址为本地 m3u8；第 2 页 `pageSize=10` 返回 10 条且首条 `todayRank=11`；`hg-drama-api` 为 `active`。
