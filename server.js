@@ -2237,7 +2237,7 @@ function createHttpServer() {
             console.log('[presale-topay]', uid, state.status, vipProduct.productID);
             sendJson(request, response, 200, encryptedResponse({
               hasPaid: true, unlocked: true, success: true, status: 1, payStatus: 1,
-              payType: 'online_pay', orderId, orderNo: orderId, payUrl, url: payUrl, qrCode: '', qrcode: '',
+              mode: 'url', payType: 'online_pay', orderId, orderNo: orderId, payUrl, url: payUrl, qrCode: '', qrcode: '',
               advanceStatus: buildPresaleAdvanceStatus(uid), wallet: getUser(uid).wallet,
             }));
             return;
@@ -2249,7 +2249,7 @@ function createHttpServer() {
           console.log('[vip-topay]', uid, vipProduct.productID, vip.level, vip.name);
           sendJson(request, response, 200, encryptedResponse({
             hasPaid: true, unlocked: true, success: true, status: 1, payStatus: 1,
-            payType: 'online_pay', orderId, orderNo: orderId, payUrl, url: payUrl, qrCode: '', qrcode: '',
+            mode: 'url', payType: 'online_pay', orderId, orderNo: orderId, payUrl, url: payUrl, qrCode: '', qrcode: '',
             isVip: true, vipLevel: Number(vip.level || 1), vipName: vip.name,
             vipExpireDate: new Date(vip.expireAt).toISOString(), vip,
             userInfo: profile, wallet: getUser(uid).wallet,
@@ -2607,7 +2607,7 @@ function createHttpServer() {
           const payUrl = `${LOCAL_PUBLIC_BASE}/pay/mock/${state.oid}`;
           sendJson(request, response, 200, encryptedResponse({
             hasPaid: true, unlocked: true, success: true, status: 1, payStatus: 1,
-            payType: 'online_pay', orderId: state.oid, orderNo: state.oid,
+            mode: 'url', payType: 'online_pay', orderId: state.oid, orderNo: state.oid,
             payUrl, url: payUrl, qrCode: '',
             advanceStatus: buildPresaleAdvanceStatus(uid),
             wallet: getUser(uid).wallet,
@@ -2623,7 +2623,7 @@ function createHttpServer() {
           console.log('[vip-buy]', uid, vipProduct.productID, vip.level, vip.name);
           sendJson(request, response, 200, encryptedResponse({
             hasPaid: true, unlocked: true, success: true, status: 1, payStatus: 1,
-            payType: 'online_pay', orderId, orderNo: orderId, payUrl, url: payUrl, qrCode: '',
+            mode: 'url', payType: 'online_pay', orderId, orderNo: orderId, payUrl, url: payUrl, qrCode: '',
             isVip: true, vipLevel: Number(vip.level || 1), vipName: vip.name,
             vipExpireDate: new Date(vip.expireAt).toISOString(), vip,
             userInfo: profile, wallet: getUser(uid).wallet,
