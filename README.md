@@ -79,3 +79,11 @@
 - 日志查看：`journalctl -u hg-drama-api -n 200 --no-pager`
 
 systemd 单元使用临时用户并仅绑定回环地址。TLS 由现有 Caddy 承载，IP 证书通过 ACME shortlived profile 自动申请和续期。
+
+## 2026-12-31 动漫书架与已购内容
+
+- 新增动漫/漫画/小说/图集书架接口：`GET /api/app/media_bookshelf/list` 查询本人书架，`POST /api/app/media_bookshelf/add` 添加收藏，`GET|POST /api/app/media_bookshelf/del` 删除收藏；数据按 `uid` 持久化到 `state.json` 的 `mediaBookshelf`。
+- 新增 `GET /api/app/media/my_buy`（兼容 `GET /media/my_buy`）返回已购动漫内容，数据来自用户 `mediaBuys`；空列表按官方口径返回 `list:null, hasNext:false, total:0`。
+- 兼容收藏按钮可能复用 `/api/app/comment/send` 的无正文请求：当请求不含评论文本且携带 `likeType` 时按书架删除处理，携带媒体 ID 时按书架添加处理。
+- 添加书架时会优先使用请求内嵌的媒体对象；仅传 ID 时尝试调用官方 `/api/app/media/info?id=<id>` 补全标题与封面，失败则保留本地精简记录。
+- 验证：`node --check server.js` 通过；线上测试 `list` 空列表、`add`、`list` 返回记录、`del` 后恢复空列表、`my_buy` 空列表均正常，服务 `hg-drama-api` 为 `active`。

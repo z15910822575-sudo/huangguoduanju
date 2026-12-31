@@ -195,9 +195,88 @@ function getUser(uid = DEFAULT_UID) {
   if (!user.likes || typeof user.likes !== 'object') user.likes = {};
   if (!user.collects || typeof user.collects !== 'object') user.collects = {};
   if (!user.follows || typeof user.follows !== 'object') user.follows = {};
+  if (!user.mediaBookshelf || typeof user.mediaBookshelf !== 'object' || Array.isArray(user.mediaBookshelf)) user.mediaBookshelf = {};
+  if (!user.mediaBuys || typeof user.mediaBuys !== 'object' || Array.isArray(user.mediaBuys)) user.mediaBuys = {};
   if (!Array.isArray(appState.socialPosts)) appState.socialPosts = [];
   if (!Array.isArray(appState.socialComments)) appState.socialComments = [];
   return user;
+}
+
+function mediaShelfExtractId(data) {
+  const src = data && typeof data === 'object' ? data : {};
+  const nested = src.media || src.book || src.item || src.content || (src.data && typeof src.data === 'object' ? src.data : null);
+  const pick = (obj) => {
+    if (!obj || typeof obj !== 'object') return '';
+    for (const k of ['mediaId', 'mediaID', 'media_id', 'contentId', 'contentID', 'content_id', 'bookId', 'bookID', 'bookshelfId', 'shelfId', 'id', '_id', 'fstID']) {
+      if (obj[k] !== undefined && obj[k] !== null && String(obj[k]).trim()) return String(obj[k]).trim();
+    }
+    return '';
+  };
+  return pick(src) || pick(nested) || '';
+}
+
+function mediaShelfHasId(data) {
+  if (!data || typeof data !== 'object') return false;
+  if (mediaShelfExtractId(data)) return true;
+  if (data.likeType !== undefined && data.likeType !== null && String(data.likeType).trim()) return true;
+  return false;
+}
+
+function mediaShelfDelete(uid, body) {
+  const user = getUser(uid);
+  const targets = new Set();
+  const candidates = [body, body && body.media, body && body.book, body && body.data].filter((x) => x && typeof x === 'object');
+  for (const c of candidates) {
+    for (const k of ['mediaId', 'mediaID', 'contentId', 'contentID', 'bookId', 'bookshelfId', 'shelfId', 'id', '_id']) {
+      if (c[k] !== undefined && c[k] !== null && String(c[k]).trim()) targets.add(String(c[k]).trim());
+    }
+  }
+  const directId = mediaShelfExtractId(body);
+  if (directId) targets.add(directId);
+  if (!targets.size && body && body.likeType !== undefined && body.likeType !== null) targets.add(String(body.likeType));
+  let removed = 0;
+  for (const key of Object.keys(user.mediaBookshelf || {})) {
+    const rec = user.mediaBookshelf[key];
+    if (targets.has(key) || (rec && targets.has(String(rec.id || ''))) || (rec && targets.has(String(rec.mediaId || ''))) || (rec && targets.has(String(rec.contentId || '')))) {
+      delete user.mediaBookshelf[key];
+      removed += 1;
+    }
+  }
+  if (removed) saveAppState();
+  console.log('[media-bookshelf-del]', uid, [...targets].join(','), removed);
+  return removed;
+}
+
+async function mediaShelfAdd(uid, body) {
+  const user = getUser(uid);
+  const nested = (body && (body.media || body.book || body.item || body.content)) || null;
+  let id = mediaShelfExtractId(body);
+  if (!id) id = `media-${Date.now()}`;
+  let info = nested && typeof nested === 'object' ? nested : null;
+  if (!info && id && readOfficialToken() && !id.startsWith('media-')) {
+    try {
+      const fetched = await officialApiJson(`/api/app/media/info?id=${encodeURIComponent(id)}`);
+      if (fetched && typeof fetched === 'object' && !Array.isArray(fetched)) info = fetched;
+    } catch {}
+  }
+  const base = info && typeof info === 'object' ? info : {};
+  const flat = body && typeof body === 'object' ? body : {};
+  const record = {
+    ...base,
+    id,
+    mediaId: String(base.mediaId || base.id || flat.mediaId || flat.mediaID || id),
+    contentId: String(base.contentId || flat.contentId || flat.contentID || id),
+    title: String(base.title || base.name || flat.title || flat.name || ''),
+    name: String(base.name || base.title || flat.name || flat.title || ''),
+    cover: String(base.cover || base.coverUrl || base.img || flat.cover || flat.coverUrl || flat.img || ''),
+    mediaType: base.mediaType !== undefined ? base.mediaType : (flat.mediaType !== undefined ? flat.mediaType : flat.showType),
+    showType: base.showType !== undefined ? base.showType : flat.showType,
+    tagId: base.tagId !== undefined ? base.tagId : flat.tagId,
+  };
+  user.mediaBookshelf[id] = record;
+  saveAppState();
+  console.log('[media-bookshelf-add]', uid, id, record.title || '-');
+  return record;
 }
 
 function isVideoUnlocked(uid, videoId) {
@@ -2440,8 +2519,19 @@ function createHttpServer() {
     }
 
     if (pathname === '/api/app/comment/send') {
-      readJsonBody(request).then((body) => {
+      readJsonBody(request).then(async (body) => {
         const uid = Number((body && body.uid) || searchParams.get('uid') || DEFAULT_UID);
+        const hasText = Boolean(body && (body.content || body.text || body.comment || body.message || body.msg));
+        if (!hasText && mediaShelfHasId(body || {})) {
+          if (body && body.likeType !== undefined && body.likeType !== null) {
+            const removed = mediaShelfDelete(uid, body || {});
+            sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, removed }));
+            return;
+          }
+          const record = await mediaShelfAdd(uid, body || {});
+          sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, id: record.id, media: record, data: record }));
+          return;
+        }
         const item = socialRecordComment(uid, body || {});
         if (!item) {
           sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: '评论内容不能为空' }));
@@ -2745,6 +2835,39 @@ function createHttpServer() {
 
     if (pathname === '/api/app/mine/iIncomes') {
       sendEncrypted(request, response, { hasNext: false, list: [] });
+      return;
+    }
+
+    if (pathname === '/api/app/media_bookshelf/list' || pathname === '/api/app/media_bookshelf/add' || pathname === '/api/app/media_bookshelf/del' || pathname === '/api/app/media/my_buy' || pathname === '/media/my_buy') {
+      if (pathname === '/api/app/media/my_buy' || pathname === '/media/my_buy') {
+        const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+        const user = getUser(uid);
+        const list = Object.values(user.mediaBuys || {}).filter(Boolean);
+        sendEncrypted(request, response, { list: list.length ? list : null, hasNext: false, total: list.length });
+        return;
+      }
+      if (pathname === '/api/app/media_bookshelf/list') {
+        const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+        const user = getUser(uid);
+        const list = Object.values(user.mediaBookshelf || {}).filter(Boolean);
+        sendEncrypted(request, response, { list: list.length ? list : null, hasNext: false, total: list.length });
+        return;
+      }
+      const handleShelfWrite = async (body) => {
+        const uid = Number((body && body.uid) || searchParams.get('uid') || DEFAULT_UID);
+        if (pathname === '/api/app/media_bookshelf/del') {
+          const removed = mediaShelfDelete(uid, body || {});
+          sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, removed }));
+          return;
+        }
+        const record = await mediaShelfAdd(uid, body || {});
+        sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, id: record.id, media: record, data: record }));
+      };
+      if (request.method === 'GET' || request.method === 'HEAD') {
+        handleShelfWrite(Object.fromEntries(searchParams.entries())).catch(() => sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: '操作失败' })));
+      } else {
+        readJsonBody(request).then(handleShelfWrite).catch(() => sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: '操作失败' })));
+      }
       return;
     }
 
