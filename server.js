@@ -486,24 +486,6 @@ function syncDownloadWallet(uid = DEFAULT_UID) {
   return wallet;
 }
 
-function creditRecharge(uid, pkg, orderId) {
-  const user = getUser(uid);
-  const coins = Number(pkg.amount || 0) + Number(pkg.giveGold || 0) + Number(pkg.giveFruitCoin || 0);
-  user.wallet.amount = Number(user.wallet.amount || 0) + coins;
-  user.wallet.fruitCoin = Number(user.wallet.fruitCoin || 0) + coins;
-  const now = new Date().toISOString();
-  const order = {
-    orderId, packageId: pkg.id, packageName: pkg.typeName, coins, money: Number(pkg.money || 0),
-    status: 1, payStatus: 1, createdAt: now,
-  };
-  user.orders.unshift(order);
-  user.transactions.unshift({ type: 'recharge', orderId, packageId: pkg.id, coins, money: Number(pkg.money || 0), at: now });
-  if (user.orders.length > 200) user.orders.length = 200;
-  if (user.transactions.length > 200) user.transactions.length = 200;
-  saveAppState();
-  completeGrowthTask(uid, (task) => task.title.includes('充值'));
-  return order;
-}
 
 const RECHARGE_PACKAGES = [
   { id: 'local-pkg-6', amount: 60, money: 600, typeName: '6元', couponDesc: '', giveVipDays: 0, louFengUnlockTimes: 0, giveGold: 0, giveFruitCoin: 0 },
@@ -552,12 +534,34 @@ function findVideoId(value) {
   return '';
 }
 
-function localPlaybackUrl(videoId) {
-  return `${LOCAL_PUBLIC_BASE}/api/app/vid/m3u8/v/${encodeURIComponent(videoId)}.m3u8`;
+function signPlaybackAccess(uid, videoId, ttlMs = 12 * 60 * 60 * 1000) {
+  const exp = Math.floor((Date.now() + ttlMs) / 1000);
+  const sig = crypto.createHmac('sha256', KEY_TICKET_SECRET).update(`play:${uid}:${videoId}:${exp}`).digest('hex').slice(0, 32);
+  return `${exp}.${sig}`;
+}
+
+function verifyPlaybackAccess(uid, videoId, token) {
+  const cleanUid = Number(uid || 0);
+  const cleanVid = String(videoId || '');
+  if (!cleanUid || !cleanVid) return false;
+  const parts = String(token || '').split('.');
+  if (parts.length !== 2) return false;
+  const exp = Number(parts[0]);
+  if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) return false;
+  const expected = crypto.createHmac('sha256', KEY_TICKET_SECRET).update(`play:${cleanUid}:${cleanVid}:${exp}`).digest('hex').slice(0, 32);
+  const a = Buffer.from(parts[1]);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) return false;
+  try { return crypto.timingSafeEqual(a, b); } catch { return false; }
+}
+
+function localPlaybackUrl(videoId, uid = DEFAULT_UID) {
+  const cleanUid = Number(uid || DEFAULT_UID);
+  return `${LOCAL_PUBLIC_BASE}/api/app/vid/m3u8/v/${encodeURIComponent(videoId)}.m3u8?uid=${encodeURIComponent(cleanUid)}&pt=${encodeURIComponent(signPlaybackAccess(cleanUid, videoId))}`;
 }
 
 function withLocalPlayback(video, uid = DEFAULT_UID) {
-  const url = localPlaybackUrl(video.id);
+  const url = localPlaybackUrl(video.id, uid);
   const paid = isVideoUnlocked(uid, video.id);
   const freeTime = Math.max(1, Math.min(15, Number(video.freeTime || 15)));
   return socialApplyVideo({
@@ -667,7 +671,40 @@ function socialUploadDir() {
   return dir;
 }
 
-function socialSaveUpload(raw, contentType) {
+const uploadRateMap = new Map();
+const UPLOAD_ALLOWED_EXT = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'mp4']);
+function detectUploadExt(buffer) {
+  if (!buffer || buffer.length < 12) return '';
+  if (buffer[0] === 0xFF && buffer[1] === 0xD8 && buffer[2] === 0xFF) return 'jpg';
+  if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4E && buffer[3] === 0x47) return 'png';
+  if (buffer.subarray(0, 4).toString('ascii') === 'GIF8') return 'gif';
+  if (buffer.subarray(0, 4).toString('ascii') === 'RIFF' && buffer.subarray(8, 12).toString('ascii') === 'WEBP') return 'webp';
+  if (buffer.length >= 12 && buffer.subarray(4, 8).toString('ascii') === 'ftyp') return 'mp4';
+  return '';
+}
+function checkUploadPolicy(uid, dir, size) {
+  const cleanUid = Number(uid || 0);
+  if (!cleanUid) throw new Error('未登录');
+  const now = Date.now();
+  const key = String(cleanUid);
+  let rec = uploadRateMap.get(key);
+  if (!rec || now - rec.start > 10 * 60 * 1000) rec = { start: now, count: 0 };
+  if (rec.count >= 30) throw new Error('上传过于频繁，请稍后再试');
+  let files = 0;
+  let bytes = 0;
+  try {
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.startsWith(`${cleanUid}u`)) continue;
+      files += 1;
+      try { bytes += fs.statSync(path.join(dir, name)).size; } catch {}
+    }
+  } catch {}
+  if (files >= 200 || bytes + size > 200 * 1024 * 1024) throw new Error('上传空间已满');
+  rec.count += 1;
+  uploadRateMap.set(key, rec);
+}
+
+function socialSaveUpload(raw, contentType, uid = 0) {
   const match = String(contentType || '').match(/boundary=([^;]+)/i);
   let fileBuffer = null;
   let filename = '';
@@ -698,11 +735,17 @@ function socialSaveUpload(raw, contentType) {
     }
   }
   if (!fileBuffer) fileBuffer = raw;
-  const extMap = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'video/mp4': 'mp4' };
-  let ext = (filename.match(/\.([A-Za-z0-9]+)$/) || [])[1] || extMap[mime] || 'bin';
-  ext = ext.toLowerCase().slice(0, 8);
-  const name = `u${Date.now()}${Math.floor(Math.random() * 1000).toString().padStart(3, '0')}.${ext}`;
+  if (!fileBuffer || !fileBuffer.length || fileBuffer.length > 20 * 1024 * 1024) throw new Error('文件大小无效');
+  const extMap = { 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'video/mp4': 'mp4' };
+  const byName = ((filename.match(/\.([A-Za-z0-9]+)$/) || [])[1] || '').toLowerCase();
+  const byMime = String(extMap[String(mime || '').toLowerCase().split(';')[0].trim()] || '').toLowerCase();
+  let ext = detectUploadExt(fileBuffer);
+  if (!UPLOAD_ALLOWED_EXT.has(ext)) ext = UPLOAD_ALLOWED_EXT.has(byMime) ? byMime : (UPLOAD_ALLOWED_EXT.has(byName) ? byName : '');
+  if (!ext) throw new Error('仅支持 jpg/jpeg/png/webp/gif/mp4 文件');
   const dir = socialUploadDir();
+  checkUploadPolicy(uid, dir, fileBuffer.length);
+  const cleanUid = Number(uid || 0);
+  const name = `${cleanUid}u${Date.now()}${Math.floor(Math.random() * 1000).toString().padStart(3, '0')}.${ext}`;
   fs.writeFileSync(path.join(dir, name), fileBuffer);
   return { name, mime, size: fileBuffer.length, url: `${LOCAL_PUBLIC_BASE}/media/uploads/${name}` };
 }
@@ -1054,7 +1097,8 @@ function keyTypeFromPlaylist(text) {
   return originalKeyLine.includes('/m3u8sec') ? 'm3u8sec' : 'sec';
 }
 
-function parseSegmentPlan(videoId, text) {
+
+function parseSegmentPlan(videoId, text, freeTime) {
   const lines = text.split(/\r?\n/);
   const originalKeyLine = lines.find((line) => line.startsWith('#EXT-X-KEY:')) || '';
   const keyType = originalKeyLine.includes('/m3u8sec') ? 'm3u8sec' : 'sec';
@@ -1063,32 +1107,48 @@ function parseSegmentPlan(videoId, text) {
   const seqMatch = text.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/);
   const mediaSequence = seqMatch ? Number(seqMatch[1]) : 0;
   const urls = lines.filter((line) => /^https?:\/\//.test(line));
-  const plan = { keyType, explicitIv, mediaSequence, urls, expiresAt: Date.now() + 10 * 60 * 1000 };
+  // Precompute the preview cap from durations, never rely on a later playlist request to set it.
+  let pendingInf = '';
+  let previewCount = 0;
+  {
+    const maxSeconds = Math.max(1, Math.min(15, Number(freeTime || 15)));
+    let accumulated = 0;
+    for (const line of lines) {
+      if (line.startsWith('#EXTINF:')) pendingInf = line;
+      else if (/^https?:\/\//.test(line)) {
+        if (!pendingInf) break;
+        const dur = parseFloat(pendingInf.slice(8));
+        if (!(dur > 0) || accumulated >= maxSeconds) break;
+        previewCount += 1;
+        accumulated += dur;
+        pendingInf = '';
+      }
+    }
+  }
+  const plan = { keyType, explicitIv, mediaSequence, urls, previewCount, expiresAt: Date.now() + 10 * 60 * 1000 };
   segmentPlanCache.set(videoId, plan);
   if (segmentPlanCache.size > 200) segmentPlanCache.delete(segmentPlanCache.keys().next().value);
   return plan;
 }
 
 function buildPlaylistForAccess(text, info, videoId, uid, mode) {
-  const plan = parseSegmentPlan(videoId, text);
+  const plan = parseSegmentPlan(videoId, text, info && info.freeTime);
   const ticket = signPlaybackTicket(uid, videoId, mode);
   const proxyUrl = (index) => `${LOCAL_PUBLIC_BASE}/api/app/vid/seg/${encodeURIComponent(videoId)}/${index}.ts?uid=${uid}&vid=${encodeURIComponent(videoId)}&mode=${mode}&ticket=${ticket}`;
-  const localKeyLine = `#EXT-X-KEY:METHOD=AES-128,URI="/api/app/vid/${plan.keyType}",IV=0x00000000000000000000000000000000`;
+  const keyUrl = `/api/app/vid/${plan.keyType}?uid=${encodeURIComponent(uid)}&vid=${encodeURIComponent(videoId)}&mode=${mode}&ticket=${ticket}`;
+  const localKeyLine = `#EXT-X-KEY:METHOD=AES-128,URI="${keyUrl}",IV=0x00000000000000000000000000000000`;
   const lines = text.split(/\r?\n/);
   if (mode === 'preview') {
-    const maxSeconds = Math.max(1, Math.min(15, Number(info.freeTime || 15)));
     const entries = [];
-    let accumulated = 0;
     let pendingInf = '';
     let index = 0;
     for (const line of lines) {
       if (line.startsWith('#EXTINF:')) {
         pendingInf = line;
       } else if (/^https?:\/\//.test(line)) {
-        if (accumulated >= maxSeconds) break;
+        if (index >= plan.previewCount) break;
         entries.push(pendingInf, proxyUrl(index));
         index += 1;
-        accumulated += parseFloat(pendingInf.slice(8)) || 0;
         pendingInf = '';
       }
     }
@@ -1136,7 +1196,15 @@ async function getSegmentKey(keyType) {
   return key;
 }
 
-async function getDecryptedSegment(videoId, index) {
+async function resolveSegmentPlan(videoId) {
+  let plan = segmentPlanCache.get(videoId);
+  if (plan && plan.expiresAt > Date.now() && Number.isInteger(plan.previewCount)) return plan;
+  const { raw, info } = await getVideoPlaylistData(videoId);
+  plan = parseSegmentPlan(videoId, raw, info && info.freeTime);
+  return plan;
+}
+
+async function getDecryptedSegment(videoId, index, preparedPlan) {
   const cacheKey = `${videoId}:${index}`;
   const cached = segmentBufferCache.get(cacheKey);
   if (cached) {
@@ -1144,10 +1212,10 @@ async function getDecryptedSegment(videoId, index) {
     segmentBufferCache.set(cacheKey, cached);
     return cached;
   }
-  let plan = segmentPlanCache.get(videoId);
-  if (!plan || plan.expiresAt <= Date.now()) {
-    const { raw } = await getVideoPlaylistData(videoId);
-    plan = parseSegmentPlan(videoId, raw);
+  let plan = preparedPlan || segmentPlanCache.get(videoId);
+  if (!plan || plan.expiresAt <= Date.now() || !Number.isInteger(plan.previewCount)) {
+    const { raw, info } = await getVideoPlaylistData(videoId);
+    plan = parseSegmentPlan(videoId, raw, info && info.freeTime);
   }
   if (!plan.urls[index]) throw new Error('segment index out of range');
   const upstream = await fetch(plan.urls[index], {
@@ -1260,6 +1328,71 @@ function makeLocalToken(payload, secret) {
   const body = base64url(JSON.stringify(payload));
   const signature = crypto.createHmac('sha256', secret).update(`${header}.${body}`).digest('base64url');
   return `${header}.${body}.${signature}`;
+}
+
+const APP_TOKEN_SECRETS = ['hg-drama-local-token', 'hg-drama-local-web'];
+
+function extractAppToken(request, searchParams) {
+  const auth = String((request.headers && request.headers.authorization) || '').trim();
+  if (auth) return auth.replace(/^Bearer\s+/i, '').trim();
+  for (const header of ['x-token', 'token', 'x-access-token', 'webtoken']) {
+    const value = String((request.headers && request.headers[header]) || '').trim();
+    if (value) return value.replace(/^Bearer\s+/i, '').trim();
+  }
+  if (searchParams) {
+    for (const key of ['token', 'webToken', 'access_token']) {
+      const value = String(searchParams.get(key) || '').trim();
+      if (value) return value.replace(/^Bearer\s+/i, '').trim();
+    }
+  }
+  const cookie = String((request.headers && request.headers.cookie) || '');
+  const match = cookie.match(/(?:^|;\s*)(?:token|webToken)=([^;]+)/);
+  if (match) {
+    try { return decodeURIComponent(match[1]).replace(/^Bearer\s+/i, '').trim(); } catch { return match[1].trim(); }
+  }
+  return '';
+}
+
+function verifyAppToken(token) {
+  const raw = String(token || '').trim();
+  const parts = raw.split('.');
+  if (parts.length !== 3) return 0;
+  for (const secret of APP_TOKEN_SECRETS) {
+    const expected = crypto.createHmac('sha256', secret).update(`${parts[0]}.${parts[1]}`).digest('base64url');
+    const a = Buffer.from(parts[2]);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length) continue;
+    let ok = false;
+    try { ok = crypto.timingSafeEqual(a, b); } catch { ok = false; }
+    if (!ok) continue;
+    try {
+      const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+      const uid = Number(payload && payload.uid || 0);
+      if (!Number.isFinite(uid) || uid <= 0) return 0;
+      if (payload.exp !== undefined && Number(payload.exp) * 1000 < Date.now()) return 0;
+      return uid;
+    } catch {
+      return 0;
+    }
+  }
+  return 0;
+}
+
+function resolveAppAuthUid(request, searchParams) {
+  return verifyAppToken(extractAppToken(request, searchParams));
+}
+
+function isPublicAppPath(pathname) {
+  return pathname === '/api/app/mine/login' || pathname.startsWith('/api/app/ping/');
+}
+
+function isTicketMediaPath(pathname) {
+  return pathname.startsWith('/api/app/vid/seg/')
+    || pathname === '/api/app/vid/sec'
+    || pathname === '/api/app/vid/m3u8sec'
+    || pathname === '/api/app/vid/lsjsec'
+    || /^\/api\/app\/vid\/key\/(sec|m3u8sec)$/.test(pathname)
+    || /^\/api\/app\/vid\/m3u8\/v\/[A-Za-z0-9_-]+(?:\.m3u8)?$/.test(pathname);
 }
 
 const LOCAL_INTEGRAL_PRODUCTS = [
@@ -1546,21 +1679,19 @@ function loginDeviceKey(body, request) {
 }
 
 function resolveDeviceLoginUid(body, request) {
-  if (body && body.uid) return Number(body.uid);
   const key = loginDeviceKey(body, request);
-  if (!key) return DEFAULT_UID;
   if (!appState.deviceAccounts || typeof appState.deviceAccounts !== 'object') appState.deviceAccounts = {};
-  const primaryKey = 'devid:hj2_5c931374d8f6d7f0';
-  if (!appState.deviceAccounts[primaryKey]) appState.deviceAccounts[primaryKey] = DEFAULT_UID;
-  const existing = Number(appState.deviceAccounts[key] || 0);
-  if (existing && appState.users && appState.users[String(existing)]) return existing;
+  if (key) {
+    const existing = Number(appState.deviceAccounts[key] || 0);
+    if (existing && appState.users && appState.users[String(existing)]) return existing;
+  }
   let uid = Math.max(2000001, Number(appState.nextLocalUid || 0));
   while (appState.users && appState.users[String(uid)]) uid += 1;
   appState.nextLocalUid = uid + 1;
-  appState.deviceAccounts[key] = uid;
+  if (key) appState.deviceAccounts[key] = uid;
   getUser(uid);
   saveAppState();
-  console.log('[login-account]', uid, key.slice(0, 40));
+  console.log('[login-account]', uid, key ? key.slice(0, 40) : 'no-device-key');
   return uid;
 }
 
@@ -1583,7 +1714,7 @@ function buildLoginProfile(body, request) {
     ...LOGIN_PROFILE_BASE,
     webToken: makeLocalToken({ exp: Math.floor(now.getTime() / 1000) + 7 * 86400, iat: Math.floor(now.getTime() / 1000), uid }, 'hg-drama-local-web'),
     appStoreCode: JSON.stringify({ puc }),
-    token: makeLocalToken({ timestamp: now.getTime() * 1000000, type: 0, uid }, 'hg-drama-local-token'),
+    token: makeLocalToken({ timestamp: now.getTime() * 1000000, type: 0, uid, iat: Math.floor(now.getTime() / 1000), exp: Math.floor(now.getTime() / 1000) + 30 * 86400 }, 'hg-drama-local-token'),
     imToken: Buffer.from(`local:${uid}`).toString('base64'),
     imUserId: uid,
     id: '6c0000000000000000000001',
@@ -1633,6 +1764,46 @@ function buildLoginProfile(body, request) {
   return profile;
 }
 
+function buildPublicProfile(targetUid, viewerUid) {
+  const uid = Number(targetUid || DEFAULT_UID);
+  const localProfile = getUserProfile(uid);
+  const social = getUser(uid);
+  const viewer = socialUser(Number(viewerUid || 0));
+  const fansCount = Object.values(appState.users || {}).reduce((n, u) => n + (u && u.follows && u.follows[String(uid)] ? 1 : 0), 0);
+  const worksCount = (appState.socialPosts || []).filter((p) => p && String(p.uid) === String(uid)).length;
+  const isFollow = Boolean(viewer.follows && viewer.follows[String(uid)]);
+  const vip = getVipState(uid);
+  const activeVip = isVipActive(uid);
+  const profile = {
+    uid,
+    id: String(uid),
+    name: localProfile.name,
+    nickname: localProfile.name,
+    portrait: localProfile.portrait,
+    avatar: localProfile.portrait,
+    summary: localProfile.summary,
+    gender: localProfile.gender,
+    region: localProfile.region,
+    city: localProfile.city,
+    birthday: localProfile.birthday,
+    follows: Object.keys(social.follows || {}).length,
+    fans: fansCount,
+    totalWorks: worksCount,
+    collectionCount: Object.keys(social.collects || {}).length,
+    buyVidCount: Object.keys(social.unlocks || {}).length,
+    likeCount: Object.keys(social.likes || {}).length,
+    isFollow,
+    hasFollowed: isFollow,
+    isVip: activeVip,
+    vipLevel: activeVip ? Number(vip.level || 1) : 0,
+    vipName: activeVip ? (vip.name || 'VIP会员') : '',
+    vipExpireDate: activeVip ? new Date(vip.expireAt).toISOString() : '1970-01-01T08:00:00+08:00',
+    hasWhoringCard: activeVip ? Boolean(vip.hasWhoringCard ?? true) : false,
+    dramaExpire: activeVip ? new Date(vip.expireAt).toISOString() : '0001-01-01T00:00:00Z',
+  };
+  return profile;
+}
+
 function readJsonBody(request, limit = 65536) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -1648,7 +1819,12 @@ function readJsonBody(request, limit = 65536) {
     });
     request.on('end', () => {
       try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        if (request && request._authUid && parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          parsed.uid = request._authUid;
+          if (parsed.params && typeof parsed.params === 'object' && !Array.isArray(parsed.params)) parsed.params.uid = request._authUid;
+        }
+        resolve(parsed);
       } catch {
         reject(new Error('invalid json'));
       }
@@ -1781,6 +1957,112 @@ function activateVip(uid, product) {
   completeGrowthTask(uid, (task) => task.title.includes('VIP'));
   return vip;
 }
+
+const PAY_MOCK_SECRET = process.env.HG_PAY_MOCK_SECRET || 'hg-drama-pay-mock-v1';
+function payMockToken(orderId) {
+  return crypto.createHmac('sha256', PAY_MOCK_SECRET).update(`mock:${orderId}`).digest('hex').slice(0, 32);
+}
+
+function orderPayUrl(order) {
+  return `${LOCAL_PUBLIC_BASE}/pay/mock/${encodeURIComponent(order.orderId)}?t=${encodeURIComponent(order.mockToken || payMockToken(order.orderId))}`;
+}
+
+function createPendingOrder(uid, options) {
+  const user = getUser(uid);
+  if (!Array.isArray(user.orders)) user.orders = [];
+  const type = String(options.type || 'recharge');
+  const prefix = type === 'vip' ? 'VIP' : (type === 'presale' ? 'PRESALE' : 'HG');
+  const orderId = `${prefix}${Date.now()}${crypto.randomBytes(4).toString('hex')}`;
+  const now = new Date().toISOString();
+  const order = {
+    orderId,
+    id: orderId,
+    uid: Number(uid),
+    type,
+    title: options.title || '',
+    packageId: options.packageId || '',
+    packageName: options.packageName || options.productName || options.title || '',
+    productId: options.productId || '',
+    productName: options.productName || '',
+    coins: Number(options.coins || 0),
+    money: Number(options.money || 0),
+    amount: Number(options.amount || options.coins || options.money || 0),
+    status: 0,
+    payStatus: 0,
+    paid: false,
+    createdAt: now,
+    updatedAt: now,
+    paidAt: null,
+    mockToken: payMockToken(orderId),
+  };
+  user.orders.unshift(order);
+  if (user.orders.length > 200) user.orders.length = 200;
+  saveAppState();
+  return order;
+}
+
+function findOrderById(orderId) {
+  const target = String(orderId || '');
+  if (!target) return null;
+  for (const user of Object.values(appState.users || {})) {
+    if (!user || !Array.isArray(user.orders)) continue;
+    const order = user.orders.find((item) => item && (String(item.orderId) === target || String(item.id) === target));
+    if (order) return { user, order };
+  }
+  return null;
+}
+
+function applyPaidOrder(user, order) {
+  const uid = Number(user.uid || order.uid || DEFAULT_UID);
+  if (!user.wallet || typeof user.wallet !== 'object') user.wallet = { ...LOCAL_WALLET, uid };
+  const now = new Date().toISOString();
+  if (order.type === 'recharge') {
+    const coins = Number(order.coins || 0);
+    user.wallet.amount = Number(user.wallet.amount || 0) + coins;
+    user.wallet.fruitCoin = Number(user.wallet.fruitCoin || 0) + coins;
+    if (!Array.isArray(user.transactions)) user.transactions = [];
+    user.transactions.unshift({ type: 'recharge', orderId: order.orderId, packageId: order.packageId, coins, money: Number(order.money || 0), at: now });
+    if (user.transactions.length > 200) user.transactions.length = 200;
+    completeGrowthTask(uid, (task) => task.title.includes('充值'));
+  } else if (order.type === 'vip') {
+    const product = findVipProduct(order.productId) || order.productSnapshot;
+    if (product) activateVip(uid, product);
+  } else if (order.type === 'presale') {
+    const state = getPresaleState(uid);
+    if (Number(state.status || 0) < 1) state.status = 1;
+    else if (Number(state.status || 0) < 2) state.status = 2;
+    state.balancePayment = true;
+    state.oid = order.orderId;
+    state.updatedAt = now;
+  }
+}
+
+function settlePendingOrder(orderId, options = {}) {
+  const found = findOrderById(orderId);
+  if (!found) return { ok: false, code: 4040, msg: '订单不存在' };
+  const { user, order } = found;
+  // Idempotent: a paid order is never credited/activated/presale-advanced twice.
+  if (Number(order.status) === 1 && Number(order.payStatus) === 1) {
+    return { ok: true, alreadyPaid: true, order, user };
+  }
+  if (Number(order.status) !== 0 || Number(order.payStatus) !== 0) {
+    return { ok: false, code: 4090, msg: '订单状态异常' };
+  }
+  if (options.paidAmount !== undefined && options.paidAmount !== null && Number(options.paidAmount) !== Number(order.money || 0)) {
+    return { ok: false, code: 4001, msg: '支付金额与订单不一致' };
+  }
+  order.status = 1;
+  order.payStatus = 1;
+  order.paid = true;
+  order.paidAt = new Date().toISOString();
+  order.updatedAt = order.paidAt;
+  order.channel = String(options.channel || 'mock');
+  order.transactionId = String(options.transactionId || `${order.channel}_${crypto.randomBytes(8).toString('hex')}`);
+  applyPaidOrder(user, order);
+  saveAppState();
+  return { ok: true, alreadyPaid: false, order, user };
+}
+
 function buildPresaleAdvanceStatus(uid = DEFAULT_UID) {
   const state = getPresaleState(uid);
   return {
@@ -1812,6 +2094,22 @@ const ADMIN_PASSWORD = process.env.HG_ADMIN_PASSWORD || 'HgAdmin@2026';
 const ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const adminSessions = new Map();
 const adminLoginAttempts = new Map();
+const adminLoginIpAttempts = new Map();
+
+function adminClientIp(request) {
+  const headers = request.headers || {};
+  const cf = String(headers['cf-connecting-ip'] || '').trim();
+  if (cf) return cf.slice(0, 64);
+  const xff = String(headers['x-forwarded-for'] || '').split(',').map((v) => v.trim()).filter(Boolean);
+  if (xff.length) return xff[0].slice(0, 64);
+  const xr = String(headers['x-real-ip'] || '').trim();
+  if (xr) return xr.slice(0, 64);
+  return String((request.socket && request.socket.remoteAddress) || 'unknown').slice(0, 64);
+}
+
+function adminLoginBlocked(entry) {
+  return Boolean(entry && entry.blockedUntil && entry.blockedUntil > Date.now());
+}
 
 function sendAdminJson(request, response, status, payload) {
   const body = Buffer.from(JSON.stringify(payload));
@@ -1990,25 +2288,30 @@ async function handleAdminApi(request, response, pathname, searchParams) {
       sendAdminJson(request, response, 405, { success: false, msg: 'method not allowed' });
       return;
     }
-    const remoteIp = String((request.socket && request.socket.remoteAddress) || 'unknown');
-    const attempt = adminLoginAttempts.get(remoteIp);
-    if (attempt && attempt.blockedUntil && attempt.blockedUntil > Date.now()) {
-      request.resume();
+    const remoteIp = adminClientIp(request);
+    let body;
+    try { body = await readJsonBody(request, 8192); } catch { sendAdminJson(request, response, 400, { success: false, msg: '请求格式错误' }); return; }
+    const username = String((body && body.username) || '').slice(0, 64);
+    const attemptKey = `${username.toLowerCase()}|${remoteIp}`;
+    const attempt = adminLoginAttempts.get(attemptKey);
+    const ipAttempt = adminLoginIpAttempts.get(remoteIp);
+    if (adminLoginBlocked(attempt) || adminLoginBlocked(ipAttempt)) {
       sendAdminJson(request, response, 429, { success: false, msg: '登录失败次数过多，请稍后再试' });
       return;
     }
-    let body;
-    try { body = await readJsonBody(request, 8192); } catch { sendAdminJson(request, response, 400, { success: false, msg: '请求格式错误' }); return; }
-    const usernameOK = String((body && body.username) || '') === String(ADMIN_USER);
+    const usernameOK = username === String(ADMIN_USER);
     const passwordOK = adminPasswordMatches(body && body.password);
     if (!usernameOK || !passwordOK) {
       const count = (attempt && attempt.count || 0) + 1;
-      adminLoginAttempts.set(remoteIp, count >= 5 ? { count, blockedUntil: Date.now() + 10 * 60 * 1000 } : { count, blockedUntil: 0 });
-      console.log('[admin-login] failed', remoteIp, count);
+      adminLoginAttempts.set(attemptKey, count >= 5 ? { count, blockedUntil: Date.now() + 10 * 60 * 1000 } : { count, blockedUntil: 0 });
+      const ipCount = (ipAttempt && ipAttempt.count || 0) + 1;
+      adminLoginIpAttempts.set(remoteIp, ipCount >= 20 ? { count: ipCount, blockedUntil: Date.now() + 10 * 60 * 1000 } : { count: ipCount, blockedUntil: 0 });
+      console.log('[admin-login] failed', remoteIp, username.slice(0, 32), count, 'ipCount', ipCount);
       sendAdminJson(request, response, 401, { success: false, msg: '账号或密码错误' });
       return;
     }
-    adminLoginAttempts.delete(remoteIp);
+    adminLoginAttempts.delete(attemptKey);
+    adminLoginIpAttempts.delete(remoteIp);
     const token = crypto.randomBytes(32).toString('hex');
     const expiresAt = Date.now() + ADMIN_SESSION_TTL_MS;
     adminSessions.set(token, { user: String(ADMIN_USER), expiresAt });
@@ -2346,13 +2649,44 @@ async function handleAdminApi(request, response, pathname, searchParams) {
     if (!u || !Array.isArray(u.withdrawals)) { sendAdminJson(request, response, 404, { success: false, msg: '用户或提现记录不存在' }); return; }
     const item = u.withdrawals.find((w) => w && (String(w.id) === id || String(w.orderId) === id));
     if (!item) { sendAdminJson(request, response, 404, { success: false, msg: '提现记录不存在' }); return; }
+    if (Number(item.status || 0) !== 1) { sendAdminJson(request, response, 409, { success: false, msg: '该提现申请已处理，请勿重复操作' }); return; }
+    const amount = Number(item.amount || item.money || 0);
+    if (!(amount > 0)) { sendAdminJson(request, response, 400, { success: false, msg: '提现金额异常' }); return; }
+    const wallet = u.wallet || (u.wallet = { ...LOCAL_WALLET, uid });
+    // Legacy pending records never froze funds: require cash balance and freeze it now before approving/rejecting.
+    if (!item.fundsFrozen) {
+      const cash = Number(wallet.money || 0);
+      if (!Number.isFinite(cash) || cash + 1e-8 < amount) {
+        sendAdminJson(request, response, 400, { success: false, msg: '用户可提现余额不足，无法处理' });
+        return;
+      }
+      wallet.money = Math.max(0, Number((cash - amount).toFixed(2)));
+      wallet.freezeAmount = Number((Number(wallet.freezeAmount || 0) + amount).toFixed(2));
+      item.fundsFrozen = true;
+    }
+    const frozen = Number(wallet.freezeAmount || 0);
+    if (frozen + 1e-8 < amount) { sendAdminJson(request, response, 409, { success: false, msg: '冻结金额不足，无法处理' }); return; }
+    const now = new Date().toISOString();
+    wallet.freezeAmount = Math.max(0, Number((frozen - amount).toFixed(2)));
+    if (status === 2) {
+      wallet.takeOut = Number(wallet.takeOut || 0) + amount;
+    } else {
+      wallet.money = Number((Number(wallet.money || 0) + amount).toFixed(2));
+    }
     item.status = status;
     item.statusText = status === 2 ? '已完成' : '已拒绝';
-    item.processedAt = new Date().toISOString();
+    item.processedAt = now;
     item.processedBy = auth.user;
-    adminRecordAudit('withdrawal.update', id, { uid, status }, auth.user);
+    if (!Array.isArray(u.transactions)) u.transactions = [];
+    const tx = u.transactions.find((t) => t && t.type === 'withdraw' && String(t.orderId) === String(item.orderId || item.id));
+    if (tx) tx.status = status === 2 ? 'completed' : 'rejected';
+    if (status === 3) {
+      u.transactions.unshift({ type: 'withdraw_refund', orderId: item.orderId || item.id, coins: 0, money: amount, status: 'completed', at: now });
+      if (u.transactions.length > 200) u.transactions.length = 200;
+    }
+    adminRecordAudit('withdrawal.update', id, { uid, status, amount }, auth.user);
     saveAppState();
-    sendAdminJson(request, response, 200, { success: true, msg: '提现状态已更新', data: item });
+    sendAdminJson(request, response, 200, { success: true, msg: '提现状态已更新', data: { ...item, wallet } });
     return;
   }
 
@@ -2482,22 +2816,107 @@ function createHttpServer() {
       return;
     }
 
+    const payCallbackMatch = pathname.match(/^\/api\/pay\/callback\/([A-Za-z0-9_-]+)$/);
+    if (payCallbackMatch) {
+      if (request.method !== 'POST') {
+        request.resume();
+        sendJson(request, response, 405, { code: 4050, msg: 'method not allowed', data: null });
+        return;
+      }
+      const secret = String(process.env.HG_PAY_CALLBACK_SECRET || '');
+      const signature = String(request.headers['x-pay-signature'] || request.headers['x-signature'] || '').trim().toLowerCase();
+      if (!secret || !signature) {
+        request.resume();
+        sendJson(request, response, 403, { code: 4030, msg: 'callback signature required', data: null });
+        return;
+      }
+      socialReadBodyText(request, 64 * 1024).then((raw) => {
+        const expected = crypto.createHmac('sha256', secret).update(raw).digest('hex');
+        const a = Buffer.from(signature);
+        const b = Buffer.from(expected);
+        let okSign = false;
+        try { okSign = a.length === b.length && crypto.timingSafeEqual(a, b); } catch { okSign = false; }
+        if (!okSign) {
+          sendJson(request, response, 401, { code: 4010, msg: 'invalid callback signature', data: null });
+          return;
+        }
+        let payload;
+        try { payload = JSON.parse(raw || '{}'); } catch { sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null }); return; }
+        const orderId = String(payload.orderId || payload.orderNo || payload.id || '');
+        const status = String(payload.status || 'paid').toLowerCase();
+        if (!orderId || !['paid', 'success', 'succeeded', '2', '1'].includes(status)) {
+          sendJson(request, response, 400, { code: 4000, msg: 'invalid callback payload', data: null });
+          return;
+        }
+        const paidAmount = payload.money !== undefined ? Number(payload.money) : (payload.amount !== undefined ? Number(payload.amount) : undefined);
+        const settled = settlePendingOrder(orderId, {
+          channel: payCallbackMatch[1],
+          paidAmount: Number.isFinite(paidAmount) ? paidAmount : undefined,
+          transactionId: payload.transactionId || payload.tradeNo || payload.trade_no || '',
+        });
+        if (!settled.ok) {
+          sendJson(request, response, 400, { code: settled.code || 4000, msg: settled.msg || 'settle failed', data: null });
+          return;
+        }
+        sendJson(request, response, 200, { code: 0, msg: 'success', data: { orderId, alreadyPaid: settled.alreadyPaid } });
+      }).catch(() => sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null }));
+      return;
+    }
+
     if (pathname.startsWith('/pay/mock/')) {
-      const orderId = pathname.slice('/pay/mock/'.length);
-      const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>支付成功</title><style>body{font-family:-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#f7f8fa}.card{background:#fff;border-radius:16px;padding:32px 24px;text-align:center;box-shadow:0 8px 30px rgba(0,0,0,.08)}h1{font-size:22px;margin:0 0 12px;color:#111}p{color:#666;margin:0 0 18px}.id{font-size:12px;color:#aaa;word-break:break-all}</style></head><body><div class="card"><h1>支付成功</h1><p>${orderId.startsWith('VIP')?'会员权益已开通，请返回 App 查看':orderId.startsWith('PRESALE')?'预售卡状态已更新，请返回 App 查看':'金币已充值到账，请返回 App 查看余额'}</p><div class="id">订单号：${orderId.replace(/[^A-Za-z0-9_-]/g, '')}</div></div></body></html>`;
+      const orderId = decodeURIComponent(pathname.slice('/pay/mock/'.length));
+      const token = String(searchParams.get('t') || '');
+      const found = findOrderById(orderId);
+      if (!found) {
+        sendJson(request, response, 404, { code: 4040, msg: '订单不存在', data: null });
+        return;
+      }
+      const expected = String(found.order.mockToken || payMockToken(orderId));
+      const a = Buffer.from(token);
+      const b = Buffer.from(expected);
+      let tokenOK = false;
+      try { tokenOK = a.length === b.length && crypto.timingSafeEqual(a, b); } catch { tokenOK = false; }
+      if (!tokenOK) {
+        sendJson(request, response, 403, { code: 4030, msg: '支付链接校验失败', data: null });
+        return;
+      }
+      // Signed mock callback: verify token, then settle idempotently before rendering success page.
+      const settled = settlePendingOrder(orderId, { channel: 'mock', paidAmount: found.order.money });
+      if (!settled.ok) {
+        sendJson(request, response, 409, { code: settled.code || 4090, msg: settled.msg || '订单状态异常', data: null });
+        return;
+      }
+      const type = String(found.order.type || '');
+      const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>支付成功</title><style>body{font-family:-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#f7f8fa}.card{background:#fff;border-radius:16px;padding:32px 24px;text-align:center;box-shadow:0 8px 30px rgba(0,0,0,.08)}h1{font-size:22px;margin:0 0 12px;color:#111}p{color:#666;margin:0 0 18px}.id{font-size:12px;color:#aaa;word-break:break-all}</style></head><body><div class="card"><h1>支付成功</h1><p>${type === 'vip' ? '会员权益已开通，请返回 App 查看' : type === 'presale' ? '预售卡状态已更新，请返回 App 查看' : '金币已充值到账，请返回 App 查看余额'}</p><div class="id">订单号：${orderId.replace(/[^A-Za-z0-9_-]/g, '')}</div></div></body></html>`;
       const body = Buffer.from(html);
       response.writeHead(200, {
         'content-type': 'text/html; charset=utf-8',
         'content-length': body.length,
         'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
       });
       response.end(request.method === 'HEAD' ? undefined : body);
       return;
     }
 
+    if (pathname.startsWith('/api/app/')) {
+      if (!isPublicAppPath(pathname) && !isTicketMediaPath(pathname)) {
+        const originalUidRaw = searchParams.get('uid') || '';
+        const authUid = resolveAppAuthUid(request, searchParams);
+        if (!authUid) {
+          request.resume();
+          sendJson(request, response, 401, { code: 4010, msg: '未登录或登录状态已失效', data: null });
+          return;
+        }
+        request._authUid = authUid;
+        request._origQueryUidRaw = originalUidRaw;
+        searchParams.set('uid', String(authUid));
+      }
+    }
+
     const keyMatch = pathname.match(/^\/api\/app\/vid\/key\/(sec|m3u8sec)$/);
     if (keyMatch) {
-      if (readOfficialToken() && !verifyPlaybackTicket(searchParams)) {
+      if (!verifyPlaybackTicket(searchParams)) {
         sendJson(request, response, 403, { code: 4030, msg: 'forbidden', data: null });
         return;
       }
@@ -2539,6 +2958,10 @@ function createHttpServer() {
     }
 
     if (pathname === '/api/app/vid/m3u8sec' || pathname === '/api/app/vid/sec' || pathname === '/api/app/vid/lsjsec') {
+      if (!verifyPlaybackTicket(searchParams)) {
+        sendJson(request, response, 403, { code: 4030, msg: 'forbidden', data: null });
+        return;
+      }
       const sendKeyBytes = (key) => {
         response.writeHead(200, {
           'content-type': 'application/octet-stream',
@@ -2590,13 +3013,25 @@ function createHttpServer() {
       const index = Number(segMatch[2]);
       const mode = searchParams.get('mode') || '';
       const segStartedAt = Date.now();
-      getDecryptedSegment(videoId, index)
-        .then((data) => {
-          const plan = segmentPlanCache.get(videoId);
-          if (mode === 'preview' && plan && Number.isInteger(plan.previewCount) && index >= plan.previewCount) {
+      resolveSegmentPlan(videoId)
+        .then((plan) => {
+          // Enforce the preview cap BEFORE fetching/decrypting any segment. Missing plan/count = deny.
+          if (!plan || !Array.isArray(plan.urls) || !Number.isInteger(plan.previewCount) || plan.previewCount <= 0) {
             sendJson(request, response, 403, { code: 4030, msg: 'forbidden', data: null });
-            return;
+            return null;
           }
+          if (mode === 'preview' && index >= plan.previewCount) {
+            sendJson(request, response, 403, { code: 4030, msg: 'forbidden', data: null });
+            return null;
+          }
+          if (index >= plan.urls.length) {
+            sendJson(request, response, 403, { code: 4030, msg: 'forbidden', data: null });
+            return null;
+          }
+          return getDecryptedSegment(videoId, index, plan);
+        })
+        .then((data) => {
+          if (!data) return;
           const range = request.headers.range;
           if (range && /^bytes=\d*-\d*$/.test(range)) {
             const [startText, endText] = range.slice(6).split('-');
@@ -2663,7 +3098,15 @@ function createHttpServer() {
     if (playbackMatch) {
       const playbackStartedAt = Date.now();
       const videoId = decodeURIComponent(playbackMatch[1]);
-      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      let uid = Number(request._authUid || resolveAppAuthUid(request, searchParams) || 0);
+      if (!uid) {
+        const candidateUid = Number(searchParams.get('uid') || 0);
+        if (candidateUid && verifyPlaybackAccess(candidateUid, videoId, searchParams.get('pt') || '')) uid = candidateUid;
+      }
+      if (!uid) {
+        sendJson(request, response, 403, { code: 4030, msg: 'forbidden', data: null });
+        return;
+      }
       getVideoPlaylistData(videoId)
         .then(({ raw, info }) => {
           const startedAt = playbackStartedAt;
@@ -2724,7 +3167,12 @@ function createHttpServer() {
       let playlist;
       try {
         const raw = fs.readFileSync(path.join(__dirname, 'media', 'hls', 'full.m3u8'), 'utf8');
+        const localUid = Number(request._authUid || searchParams.get('uid') || DEFAULT_UID);
+        const localVid = 'local-test';
+        const localTicket = signPlaybackTicket(localUid, localVid, 'preview');
+        const localKeyUrl = `/api/app/vid/m3u8sec?uid=${encodeURIComponent(localUid)}&vid=${localVid}&mode=preview&ticket=${localTicket}`;
         playlist = raw.split(/\r?\n/).map((line) => {
+          if (line.startsWith('#EXT-X-KEY:')) return line.replace(/URI="[^"]*"/, `URI="${localKeyUrl}"`);
           if (!line || line.startsWith('#') || /^https?:\/\//.test(line)) return line;
           return `https://38.76.211.134/media/hls/${line}`;
         }).join('\n');
@@ -3008,9 +3456,6 @@ function createHttpServer() {
     if (pathname === '/api/app/task/do') {
       readJsonBody(request).then((body) => {
         const uid = Number((body && body.uid) || searchParams.get('uid') || DEFAULT_UID);
-        const user = ensureGrowthState(uid);
-        const today = localDateKey();
-        resetDailyTasks(user, today);
         const taskId = String((body && (body.taskID || body.taskId || body.id)) || '');
         const foundDaily = LOCAL_DAILY_TASKS.find((t) => t.id === taskId);
         const foundOnce = LOCAL_ONCE_TASKS.find((t) => t.id === taskId);
@@ -3018,10 +3463,9 @@ function createHttpServer() {
           sendJson(request, response, 200, growthError(4009, '无效请求', '非法请求'));
           return;
         }
-        if (foundDaily) user.taskState.daily[taskId] = Math.max(Number(user.taskState.daily[taskId] || 0), 1);
-        if (foundOnce) user.taskState.once[taskId] = Math.max(Number(user.taskState.once[taskId] || 0), 1);
-        saveAppState();
-        sendJson(request, response, 200, encryptedResponse('成功'));
+        // Never trust task/do from the client: task completion is written only by server-side events.
+        console.log('[task-do-denied]', uid, taskId);
+        sendJson(request, response, 200, growthError(4009, '任务需完成对应操作后领取', '请完成对应行为后重试'));
       }).catch(() => sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null }));
       return;
     }
@@ -3199,50 +3643,74 @@ function createHttpServer() {
         if (vipProduct) {
           const isPresale = Number(vipProduct.productType) === 21 || vipProduct.productID === PRESALE_PRODUCT_ID;
           if (isPresale) {
-            const state = getPresaleState(uid);
-            if (state.status < 1) state.status = 1;
-            else if (state.status < 2) state.status = 2;
-            state.balancePayment = true;
-            if (!state.oid) state.oid = `PRESALE${Date.now()}`;
-            state.updatedAt = new Date().toISOString();
-            saveAppState();
-            const orderId = state.oid;
-            const payUrl = `${LOCAL_PUBLIC_BASE}/pay/mock/${orderId}`;
-            console.log('[presale-topay]', uid, state.status, vipProduct.productID);
+            const order = createPendingOrder(uid, {
+              type: 'presale',
+              productId: vipProduct.productID,
+              productName: vipProduct.productName || vipProduct.newName || '预售卡',
+              packageName: vipProduct.productName || vipProduct.newName || '预售卡',
+              money: Number(vipProduct.discountedPrice || vipProduct.price || 0),
+              amount: Number(vipProduct.discountedPrice || vipProduct.price || 0),
+            });
+            const payUrl = orderPayUrl(order);
+            console.log('[presale-topay]', uid, 'pending', vipProduct.productID, order.orderId);
             sendJson(request, response, 200, encryptedResponse({
-              hasPaid: true, unlocked: true, success: true, status: 1, payStatus: 1,
-              mode: 'url', payType: 'online_pay', orderId, orderNo: orderId, payUrl, url: payUrl, qrCode: '', qrcode: '',
-              advanceStatus: buildPresaleAdvanceStatus(uid), wallet: getUser(uid).wallet,
+              hasPaid: false, unlocked: false, success: true, status: 0, payStatus: 0,
+              mode: 'url', payType: 'online_pay', orderId: order.orderId, orderNo: order.orderId,
+              payUrl, url: payUrl, qrCode: '', qrcode: '',
+              advanceStatus: buildPresaleAdvanceStatus(uid), order, wallet: getUser(uid).wallet,
             }));
             return;
           }
-          const vip = activateVip(uid, vipProduct);
-          const orderId = `VIP${Date.now()}`;
-          const payUrl = `${LOCAL_PUBLIC_BASE}/pay/mock/${orderId}`;
+          const order = createPendingOrder(uid, {
+            type: 'vip',
+            productId: vipProduct.productID,
+            productName: vipProduct.productName || vipProduct.newName || 'VIP会员',
+            packageName: vipProduct.productName || vipProduct.newName || 'VIP会员',
+            money: Number(vipProduct.discountedPrice || vipProduct.price || 0),
+            amount: Number(vipProduct.discountedPrice || vipProduct.price || vipProduct.vipLevel || 0),
+          });
+          const payUrl = orderPayUrl(order);
+          const vip = getVipState(uid);
           const profile = buildLoginProfile({ uid }, request);
-          console.log('[vip-topay]', uid, vipProduct.productID, vip.level, vip.name);
+          console.log('[vip-topay]', uid, vipProduct.productID, 'pending', order.orderId);
           sendJson(request, response, 200, encryptedResponse({
-            hasPaid: true, unlocked: true, success: true, status: 1, payStatus: 1,
-            mode: 'url', payType: 'online_pay', orderId, orderNo: orderId, payUrl, url: payUrl, qrCode: '', qrcode: '',
-            isVip: true, vipLevel: Number(vip.level || 1), vipName: vip.name,
-            vipExpireDate: new Date(vip.expireAt).toISOString(), vip,
-            userInfo: profile, wallet: getUser(uid).wallet,
+            hasPaid: false, unlocked: false, success: true, status: 0, payStatus: 0,
+            mode: 'url', payType: 'online_pay', orderId: order.orderId, orderNo: order.orderId,
+            payUrl, url: payUrl, qrCode: '', qrcode: '',
+            isVip: isVipActive(uid), vipLevel: isVipActive(uid) ? Number(vip.level || 1) : 0, vipName: isVipActive(uid) ? vip.name : '',
+            vipExpireDate: isVipActive(uid) ? new Date(vip.expireAt).toISOString() : '1970-01-01T08:00:00+08:00', vip,
+            userInfo: profile, wallet: getUser(uid).wallet, order,
           }));
           return;
         }
-        const pkg = findRechargePackage(body) || RECHARGE_PACKAGES[0];
-        const orderId = `HG${Date.now()}${Math.floor(Math.random() * 1000).toString().padStart(3, '0')}`;
-        const order = creditRecharge(uid, pkg, orderId);
-        const payUrl = `${LOCAL_PUBLIC_BASE}/pay/mock/${orderId}`;
+        const pkg = findRechargePackage(body);
+        if (!pkg) {
+          sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: '商品不存在', data: null }));
+          return;
+        }
+        const coins = Number(pkg.amount || 0) + Number(pkg.giveGold || 0) + Number(pkg.giveFruitCoin || 0);
+        const order = createPendingOrder(uid, {
+          type: 'recharge',
+          packageId: pkg.id,
+          packageName: pkg.typeName,
+          title: pkg.typeName,
+          coins,
+          amount: coins,
+          money: Number(pkg.money || 0),
+        });
+        const payUrl = orderPayUrl(order);
         if (pathname === '/api/app/mine/recharge') {
-          sendJson(request, response, 200, encryptedResponse({ order, wallet: getUser(uid).wallet, mode: 'url', payType: 'online_pay', payUrl, url: payUrl }));
+          sendJson(request, response, 200, encryptedResponse({
+            order, wallet: getUser(uid).wallet, mode: 'url', payType: 'online_pay', payUrl, url: payUrl,
+            hasPaid: false, unlocked: false, status: 0, payStatus: 0,
+          }));
           return;
         }
         sendJson(request, response, 200, encryptedResponse({
-          orderId, orderNo: orderId, payUrl, url: payUrl, qrcode: '', payStatus: 1, status: 1,
+          orderId: order.orderId, orderNo: order.orderId, payUrl, url: payUrl, qrcode: '', payStatus: 0, status: 0,
           mode: 'url', payType: 'online_pay',
           amount: order.coins, coins: order.coins, money: order.money, packageId: pkg.id,
-          order, wallet: getUser(uid).wallet,
+          order, wallet: getUser(uid).wallet, hasPaid: false, unlocked: false, success: true,
         }));
       }).catch(() => {
         sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null });
@@ -3451,7 +3919,7 @@ function createHttpServer() {
 
     if (pathname === '/api/app/vid/uploadStatic') {
       socialReadBodyBuffer(request).then((raw) => {
-        const saved = socialSaveUpload(raw, request.headers['content-type']);
+        const saved = socialSaveUpload(raw, request.headers['content-type'], request._authUid || Number(searchParams.get('uid') || 0));
         console.log('[upload-static]', saved.name, saved.size);
         sendJson(request, response, 200, encryptedResponse({ coverImg: saved.url, url: saved.url, path: saved.url, coverThumb: saved.url }));
       }).catch((err) => {
@@ -3465,7 +3933,7 @@ function createHttpServer() {
       socialReadBodyText(request).then((raw) => {
         let body;
         try { body = JSON.parse(raw || '{}'); } catch { body = socialParseMultipart(raw, request.headers['content-type']); }
-        const uid = Number((body && body.uid) || searchParams.get('uid') || DEFAULT_UID);
+        const uid = Number(request._authUid || searchParams.get('uid') || DEFAULT_UID);
         const post = socialLocalPostCreate(uid, body || {});
         console.log('[vid-submit]', uid, post.id, post.title);
         sendJson(request, response, 200, encryptedResponse({ ...socialLocalPostVideo(post, uid), success: true, status: 1, id: post.id }));
@@ -3888,26 +4356,38 @@ function createHttpServer() {
         const uid = Number((body && body.uid) || searchParams.get('uid') || DEFAULT_UID);
         const user = getUser(uid);
         const amount = Number((body && (body.amount || body.money || body.coins)) || 0);
-        if (!(amount > 0)) {
+        if (!Number.isFinite(amount) || !(amount > 0)) {
           sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: '提现金额不正确' }));
           return;
         }
+        const wallet = user.wallet || (user.wallet = { ...LOCAL_WALLET, uid });
+        const available = Number(wallet.money || 0);
+        if (!Number.isFinite(available) || available + 1e-8 < amount) {
+          sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: '可提现余额不足' }));
+          return;
+        }
+        const now = new Date().toISOString();
+        const suffix = crypto.randomBytes(3).toString('hex');
+        const withdrawId = `WD${Date.now()}${suffix}`;
+        wallet.money = Math.max(0, Number((available - amount).toFixed(2)));
+        wallet.freezeAmount = Number((Number(wallet.freezeAmount || 0) + amount).toFixed(2));
         const record = {
-          id: `WD${Date.now()}`,
-          orderId: `WD${Date.now()}`,
+          id: withdrawId,
+          orderId: withdrawId,
           uid, amount, money: amount, coins: 0,
           type: 'withdraw', orderType: 'withdraw', title: '提现申请',
           account: String((body && (body.account || body.alipay || body.bankCard || body.walletAddress || body.address)) || ''),
-          status: 1, statusText: '处理中',
-          createdAt: new Date().toISOString(), at: new Date().toISOString(),
+          status: 1, statusText: '处理中', fundsFrozen: true,
+          createdAt: now, at: now,
         };
         user.withdrawals.unshift(record);
         if (user.withdrawals.length > 100) user.withdrawals.length = 100;
-        user.transactions.unshift({ type: 'withdraw', orderId: record.orderId, coins: 0, money: -amount, at: record.createdAt });
+        if (!Array.isArray(user.transactions)) user.transactions = [];
+        user.transactions.unshift({ type: 'withdraw', orderId: record.orderId, coins: 0, money: -amount, status: 'pending', at: now });
         if (user.transactions.length > 200) user.transactions.length = 200;
         saveAppState();
-        console.log('[withdraw-order]', uid, amount);
-        sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, msg: '提现申请已提交', order: record, data: record }));
+        console.log('[withdraw-order]', uid, amount, 'frozen');
+        sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, msg: '提现申请已提交', order: record, data: record, wallet }));
       }).catch(() => sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: '提交失败' })));
       return;
     }
@@ -4042,37 +4522,47 @@ function createHttpServer() {
         const productID = body && typeof body === 'object' ? String(body.productID || body.productId || '') : '';
         const isPresaleBuy = Boolean(body && typeof body === 'object' && (Number(body.productType) === 21 || productID === PRESALE_PRODUCT_ID));
         if (isPresaleBuy) {
-          const state = getPresaleState(uid);
-          if (state.status < 1) state.status = 1;
-          else if (state.status < 2) state.status = 2;
-          state.balancePayment = true;
-          if (!state.oid) state.oid = `PRESALE${Date.now()}`;
-          state.updatedAt = new Date().toISOString();
-          saveAppState();
-          console.log('[presale-buy]', uid, state.status, JSON.stringify(body).slice(0, 260));
-          const payUrl = `${LOCAL_PUBLIC_BASE}/pay/mock/${state.oid}`;
+          const presaleProduct = productID ? findVipProduct(productID) : null;
+          const order = createPendingOrder(uid, {
+            type: 'presale',
+            productId: productID || PRESALE_PRODUCT_ID,
+            productName: (presaleProduct && (presaleProduct.productName || presaleProduct.newName)) || '预售卡',
+            packageName: (presaleProduct && (presaleProduct.productName || presaleProduct.newName)) || '预售卡',
+            money: Number((presaleProduct && (presaleProduct.discountedPrice || presaleProduct.price)) || 0),
+            amount: Number((presaleProduct && (presaleProduct.discountedPrice || presaleProduct.price)) || 0),
+          });
+          console.log('[presale-buy]', uid, 'pending', order.orderId, JSON.stringify(body).slice(0, 260));
+          const payUrl = orderPayUrl(order);
           sendJson(request, response, 200, encryptedResponse({
-            hasPaid: true, unlocked: true, success: true, status: 1, payStatus: 1,
-            mode: 'url', payType: 'online_pay', orderId: state.oid, orderNo: state.oid,
+            hasPaid: false, unlocked: false, success: true, status: 0, payStatus: 0,
+            mode: 'url', payType: 'online_pay', orderId: order.orderId, orderNo: order.orderId,
             payUrl, url: payUrl, qrCode: '',
-            advanceStatus: buildPresaleAdvanceStatus(uid),
+            advanceStatus: buildPresaleAdvanceStatus(uid), order,
             wallet: getUser(uid).wallet,
           }));
           return;
         }
         const vipProduct = productID ? findVipProduct(productID) : null;
         if (vipProduct && Number(vipProduct.productType) === 0) {
-          const vip = activateVip(uid, vipProduct);
-          const orderId = `VIP${Date.now()}`;
-          const payUrl = `${LOCAL_PUBLIC_BASE}/pay/mock/${orderId}`;
+          const order = createPendingOrder(uid, {
+            type: 'vip',
+            productId: vipProduct.productID,
+            productName: vipProduct.productName || vipProduct.newName || 'VIP会员',
+            packageName: vipProduct.productName || vipProduct.newName || 'VIP会员',
+            money: Number(vipProduct.discountedPrice || vipProduct.price || 0),
+            amount: Number(vipProduct.discountedPrice || vipProduct.price || vipProduct.vipLevel || 0),
+          });
+          const payUrl = orderPayUrl(order);
+          const vip = getVipState(uid);
           const profile = buildLoginProfile({ uid }, request);
-          console.log('[vip-buy]', uid, vipProduct.productID, vip.level, vip.name);
+          console.log('[vip-buy]', uid, vipProduct.productID, 'pending', order.orderId);
           sendJson(request, response, 200, encryptedResponse({
-            hasPaid: true, unlocked: true, success: true, status: 1, payStatus: 1,
-            mode: 'url', payType: 'online_pay', orderId, orderNo: orderId, payUrl, url: payUrl, qrCode: '',
-            isVip: true, vipLevel: Number(vip.level || 1), vipName: vip.name,
-            vipExpireDate: new Date(vip.expireAt).toISOString(), vip,
-            userInfo: profile, wallet: getUser(uid).wallet,
+            hasPaid: false, unlocked: false, success: true, status: 0, payStatus: 0,
+            mode: 'url', payType: 'online_pay', orderId: order.orderId, orderNo: order.orderId,
+            payUrl, url: payUrl, qrCode: '',
+            isVip: isVipActive(uid), vipLevel: isVipActive(uid) ? Number(vip.level || 1) : 0, vipName: isVipActive(uid) ? vip.name : '',
+            vipExpireDate: isVipActive(uid) ? new Date(vip.expireAt).toISOString() : '1970-01-01T08:00:00+08:00', vip,
+            userInfo: profile, wallet: getUser(uid).wallet, order,
           }));
           return;
         }
@@ -4114,7 +4604,7 @@ function createHttpServer() {
           }
         }
         console.log('[buy]', videoId || '-', JSON.stringify(body).slice(0, 260));
-        let ok = true;
+        let ok = false;
         if (videoId) {
           const cachedInfo = (playbackCache.get(videoId) && playbackCache.get(videoId).info)
             || (videoInfoCache.get(videoId) && videoInfoCache.get(videoId).data)
@@ -4157,7 +4647,7 @@ function createHttpServer() {
       };
       if (contentType.includes('multipart/form-data') || contentType.includes('application/octet-stream')) {
         socialReadBodyBuffer(request).then((raw) => {
-          const saved = socialSaveUpload(raw, contentType);
+          const saved = socialSaveUpload(raw, contentType, uid);
           finishUpdate(saved.url);
         }).catch(() => sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: '上传失败' })));
         return;
@@ -4213,14 +4703,9 @@ function createHttpServer() {
     }
 
     if (pathname === '/api/app/userDetail') {
-      const targetUid = Number(searchParams.get('uid') || searchParams.get('userID') || searchParams.get('id') || DEFAULT_UID);
-      const profile = buildLoginProfile({ uid: targetUid }, request);
-      const viewerUid = Number(searchParams.get('viewerUid') || searchParams.get('myUid') || DEFAULT_UID);
-      const viewer = socialUser(viewerUid);
-      profile.uid = targetUid;
-      profile.isFollow = Boolean(viewer.follows && viewer.follows[String(targetUid)]);
-      profile.hasFollowed = profile.isFollow;
-      sendEncrypted(request, response, profile);
+      const viewerUid = Number(request._authUid || searchParams.get('uid') || DEFAULT_UID);
+      const targetUid = Number(searchParams.get('userID') || searchParams.get('id') || request._origQueryUidRaw || viewerUid);
+      sendEncrypted(request, response, buildPublicProfile(targetUid || viewerUid, viewerUid));
       return;
     }
 
@@ -4238,7 +4723,8 @@ function createHttpServer() {
       }
       readJsonBody(request).then((body) => {
         const loginBody = body && typeof body === 'object' && !Array.isArray(body) ? { ...body } : {};
-        if (!loginBody.uid) loginBody.uid = resolveDeviceLoginUid(loginBody, request);
+        const tokenUid = resolveAppAuthUid(request, searchParams);
+        loginBody.uid = tokenUid || resolveDeviceLoginUid(loginBody, request);
         sendJson(request, response, 200, encryptedResponse(buildLoginProfile(loginBody, request)));
       }).catch(() => {
         sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null });

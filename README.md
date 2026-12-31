@@ -4,6 +4,18 @@
 
 ## 最近更新
 
+### 2026-12-31：安全加固（App 登录鉴权、试看防绕过、支付订单化、提现冻结）
+
+- App 鉴权：所有 `/api/app/*`（除 `/api/app/mine/login`、`/api/app/ping/*` 与带票据媒体路径）必须携带登录返回的签名 token（兼容 `Authorization: Bearer <token>`、`x-token`、`token` 查询参数与 Cookie）。服务端从 token 解析 uid 并覆盖 query/body 中的 uid，禁止客户端伪造 uid 跨账号读写；无 token 或 token 失效返回 HTTP 401 `{code:4010,msg:"未登录或登录状态已失效"}`。
+- 登录与资料：设备登录优先使用请求有效 token 的 uid，否则按设备标识分配/复用账号，不再信任 body.uid、不再回落到默认 1000001；登录 token 增加 30 天有效期。`/api/app/userDetail` 改为公开资料结构 `buildPublicProfile`，不再返回手机号、邮箱、登录 token、webToken、设备 token、注册 IP、IM token 等敏感字段。
+- 播放鉴权：列表/详情返回的本地播放地址统一带 `uid` 与签名 `pt`（`localPlaybackUrl` / `signPlaybackAccess`），`/api/app/vid/m3u8/v/:id.m3u8` 必须带有效登录 token 或签名 `pt`，修改 uid 返回 403；试看上限 `previewCount` 在解析播放列表时预计算并持久化到播放计划，分片路由在解密前强校验 `previewCount`，播放计划过期/服务重启/越界索引均返回 403。
+- 密钥接口：`/api/app/vid/key/(sec|m3u8sec)`、`/api/app/vid/sec`、`/api/app/vid/lsjsec`、`/api/app/vid/m3u8sec` 全部强制校验 `uid/vid/mode/ticket`，播放列表 `#EXT-X-KEY` URI 同步携带票据参数。
+- 支付订单化：`/api/app/mine/recharge`、`/mine/topay`、`/product/buy` 改为先创建待支付订单（`status=0/payStatus=0`），下单不增加金币、不激活 VIP、不推进预售；非法/缺失套餐返回“商品不存在”，不再默认 6 元套餐；`/product/buy` 未识别到视频时默认失败（`ok=false`）。`/pay/mock/:orderId?t=<订单签名>` 校验签名后幂等结算订单，重复打开不重复发权益；新增 `POST /api/pay/callback/:channel`，使用 `HG_PAY_CALLBACK_SECRET` 对原始请求体做 HMAC-SHA256 验签，校验金额后幂等结算，重复回调返回 `alreadyPaid=true`。
+- 提现：`/api/app/withdraw/order` 校验可提现余额并立即扣减余额、增加冻结金额并写待处理流水；后台 `POST /api/admin/withdrawal/update` 禁止重复处理（非待处理返回 409），通过时从冻结转已提现，拒绝时冻结金额退回可提现余额并写退款流水；兼容历史未冻结记录（处理时先补冻结，余额不足拒绝处理）。
+- 任务与上传：`/api/app/task/do` 不再允许客户端直接把任务标记完成，固定返回业务错误 4009，任务完成仅由服务端真实事件写入；上传接口要求登录，扩展名按文件头/白名单仅允许 `jpg/jpeg/png/webp/gif/mp4`，文件名带 uid 前缀，单文件限制 20MB，单用户 10 分钟最多 30 次、最多 200 个文件或 200MB。
+- 后台登录限流：按“管理员用户名 + 真实客户端 IP（优先 `cf-connecting-ip`/`x-forwarded-for`/`x-real-ip`）”累计 5 次失败锁定 10 分钟，并按客户端 IP 累计 20 次失败锁定 10 分钟，避免反向代理后所有管理员共享 127.0.0.1 被一起锁定。
+- 验证：本地隔离实例完成 4 组自动化测试（基础鉴权与上传/任务/购买默认失败、试看与密钥票据及支付/VIP/预售幂等、重启后试看越界与提现审核/后台限流/上传频控、提现拒绝退款补充）全部通过；`node --check server.js` 通过。
+
 ### 2026-12-31：内容浏览与播放链路统一改写
 
 - 新增通用内容改写函数 `rewriteContentVideos`：递归识别视频对象（`newsType=SP`、存在 `sourceURL`/`h265Url` 等），统一改写到本地播放地址并补齐 `downloadUrl`、`h265DownloadUrl`、`m3u8`、`m3u8Url` 与 `downloadAllow: 1`。
@@ -30,21 +42,21 @@
 | GET `/ping/domain`、`/ping/domain/refresh` | 启动域名配置 | 200 成功，`hash:false`，空配置列表 |
 | GET `/api/app/ping/check` | 应用连通性检查 | `hash:true`，AES-256-CBC 加密 `{"response":"pong"}` |
 | GET `/api/app/ping/domain`、`/ping/domain/refresh` | 应用域名与远程配置 | 保留官方 IMAGE/VID CDN 源，其余本地安全空配置 |
-| POST `/api/app/mine/login` | 设备登录 | 返回本地测试用户资料（默认 uid=1000001） |
+| POST `/api/app/mine/login` | 设备登录 | 按设备标识分配/复用账号并签发 30 天本地 token，除登录/ping 外所有 App 接口需携带 token |
 | GET `/api/app/modules/list/v2` | 首页/频道模块 | 转发官方模块并改写本地播放地址 |
 | GET `/api/app/vid/home/new/list` | 首页最新视频列表 | 转发官方分页列表，补齐本地下载地址 |
 | GET `/api/app/vid/info` | 视频详情 | 转发官方视频详情，补齐本地播放与下载地址 |
 | POST `/api/app/search/list`、`/vid/library/search` | 视频搜索/片库搜索 | 转发官方 POST 搜索请求并改写视频播放与下载地址 |
 | POST `/api/app/media/search`、`/media/library/search` | 短剧搜索/片库搜索 | 转发官方短剧搜索并同步权益与播放字段 |
-| GET `/api/app/vid/m3u8/v/:id.m3u8` | HLS 播放列表 | 官方 CDN 分片由服务端解密后按本地密钥重新加密下发，支持预览/完整模式 |
-| GET `/api/app/vid/seg/:vid/:index.ts` | HLS 加密分片 | 校验 `uid`、`vid`、`mode`、`ticket` 后下发 |
-| GET `/api/app/vid/key/sec`、`/m3u8sec`、`/key/m3u8sec` | HLS 解密密钥 | 返回 16 字节密钥，播放列表鉴权参数校验 |
+| GET `/api/app/vid/m3u8/v/:id.m3u8` | HLS 播放列表 | 必须带登录 token 或签名 `uid+pt`，官方 CDN 分片由服务端解密后按本地密钥重新加密下发，支持预览/完整模式 |
+| GET `/api/app/vid/seg/:vid/:index.ts` | HLS 加密分片 | 校验 `uid`、`vid`、`mode`、`ticket` 后下发；试看分片在解密前校验 `previewCount`，越界返回 403 |
+| GET `/api/app/vid/key/sec`、`/m3u8sec`、`/key/m3u8sec`、`/vid/sec`、`/vid/lsjsec` | HLS 解密密钥 | 返回 16 字节密钥，全部接口强制校验 `uid/vid/mode/ticket` 票据 |
 | GET `/api/app/mine/info`、`/userInfo` | 个人资料 | 返回本地资料与 VIP 状态 |
 | POST `/api/app/mine/updateUserInfo` | 修改个人资料 | 本地持久化 |
 | GET `/api/app/mine/wallet` | 我的钱包 | 同步 VIP 每日下载额度并返回钱包与下载次数 |
 | GET `/api/app/mine/currencys` | 充值套餐 | 本地充值套餐与金币/VIP/预售产品 |
-| POST `/api/app/mine/recharge`、`/api/app/mine/topay`、`/api/app/product/buy` | 充值/购买 | 在线支付返回 `mode: "url"`，跳转本地模拟支付页并开通权益 |
-| GET `/pay/mock/:orderId` | 模拟支付页 | 按 VIP/预售/金币订单展示对应文案并完成权益发放 |
+| POST `/api/app/mine/recharge`、`/api/app/mine/topay`、`/api/app/product/buy` | 充值/购买 | 创建待支付订单（不立即加币/开通权益），返回 `mode: "url"` 与带签名的 `payUrl` |
+| GET `/pay/mock/:orderId?t=<订单签名>` | 模拟支付页 | 校验订单签名后幂等结算订单并展示成功页；重复打开不重复发放权益 |
 | POST `/api/app/mine/download/use` | 消耗下载次数 | VIP 每日 99999 次，真实扣减并记录 |
 | POST `/api/app/media/drama/download/authorize` | 短剧下载授权 | 校验会员/短剧卡/预售/单剧解锁后返回视频模型 |
 | GET `/api/app/media/drama/feed`、`/media/drama/*` 等 | 短剧内容 | 转发官方短剧接口并改写会员/解锁/播放权益 |
