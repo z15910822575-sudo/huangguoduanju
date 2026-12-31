@@ -70,6 +70,7 @@ function isBadPlaybackVideo(videoId) {
 }
 
 const officialTokenCache = { path: OFFICIAL_TOKEN_FILE, mtimeMs: -1, size: -1, token: '' };
+const officialTokenHealth = { ok: null, checkedAt: 0, error: '', warningLogged: false };
 function readOfficialToken() {
   try {
     const stat = fs.statSync(OFFICIAL_TOKEN_FILE);
@@ -192,6 +193,33 @@ async function officialApiJson(pathname, options) {
     : wrapper.data;
   if (!data) throw new Error('official empty data');
   return data;
+}
+
+async function checkOfficialTokenHealth() {
+  const checkedAt = Date.now();
+  try {
+    if (!readOfficialToken()) throw new Error('official token missing');
+    const home = await officialApiJson('/api/app/vid/home/new/list?pageNumber=1&pageSize=1', { requireSuccess: true });
+    if (!home || typeof home !== 'object' || !Array.isArray(home.videos)) {
+      throw new Error('unexpected official response');
+    }
+    officialTokenHealth.ok = true;
+    officialTokenHealth.checkedAt = checkedAt;
+    officialTokenHealth.error = '';
+    if (officialTokenHealth.warningLogged) {
+      officialTokenHealth.warningLogged = false;
+      console.log('[official-token] valid again');
+    }
+  } catch (error) {
+    officialTokenHealth.ok = false;
+    officialTokenHealth.checkedAt = checkedAt;
+    officialTokenHealth.error = error && error.message ? error.message : String(error);
+    if (!officialTokenHealth.warningLogged) {
+      officialTokenHealth.warningLogged = true;
+      console.warn('[official-token] invalid or expired; update official_token.txt:', officialTokenHealth.error);
+    }
+  }
+  return officialTokenHealth;
 }
 
 async function officialApiJsonPost(pathname, body) {
@@ -5353,7 +5381,13 @@ function createHttpServer() {
     }
 
     if (pathname === '/healthz') {
-      sendJson(request, response, 200, { status: 'ok', service: serviceName, stage: 'bootstrap' });
+      sendJson(request, response, 200, {
+        status: 'ok',
+        service: serviceName,
+        stage: 'bootstrap',
+        officialToken: officialTokenHealth.ok === null ? 'unknown' : (officialTokenHealth.ok ? 'ok' : 'invalid'),
+        officialTokenCheckedAt: officialTokenHealth.checkedAt || null,
+      });
       return;
     }
 
@@ -5611,6 +5645,13 @@ if (require.main === module) {
     process.stderr.write(`hg-drama-api server error: ${error.code || error.name}\n`);
     process.exitCode = 1;
   });
+  const tokenCheckInterval = Number(process.env.HG_TOKEN_CHECK_INTERVAL_MS || 10 * 60 * 1000);
+  if (Number.isFinite(tokenCheckInterval) && tokenCheckInterval >= 1000) {
+    const firstCheck = setTimeout(() => { checkOfficialTokenHealth().catch(() => {}); }, 3000);
+    firstCheck.unref();
+    const tokenCheckTimer = setInterval(() => { checkOfficialTokenHealth().catch(() => {}); }, tokenCheckInterval);
+    tokenCheckTimer.unref();
+  }
   let shuttingDown = false;
   const shutdown = (signal) => {
     if (shuttingDown) return;

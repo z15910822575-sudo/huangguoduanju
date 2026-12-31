@@ -289,3 +289,10 @@ systemd 单元使用临时用户并仅绑定回环地址。TLS 由现有 Caddy �
 - 媒体上游重试与并发限制：为官方 m3u8、密钥、分片上游请求增加统一 `mediaUpstreamFetch`，全局并发上限 4、最多重试 2 次（对 408/429/500/502/503/504 与网络超时进行 300ms/600ms 退避重试），保留 `official HTTP <status>` / `segment HTTP <status>` 错误语义；修复多用户并发预加载时官方上游短时 502 直接透传给客户端的问题。
 - 社区推荐错误校验：`officialApiJson` 支持 `requireSuccess` 校验官方返回 `code`，`/api/app/vid/community/recommend` 在官方返回 `code:4001` 等非 200 状态时不再把占位数组当作空列表成功结果，改为记录 `[community] official recommend unavailable: ...` 告警并回退本地帖子列表。
 - 验证：`node --check server.js` 通过；辅助测试验证 502 重试后成功、404 不重试、12 路并发上游最大并发为 4；线上重启后主账号登录、首页、社区接口均返回 200，社区官方 4001 已输出告警日志；6 路并发 m3u8 全部 200，`lsjsec` 视频 m3u8/密钥/首分片链路正常。
+
+
+## 2027-01-01 官方 token 健康检查与过期告警
+
+- 新增 `checkOfficialTokenHealth`：服务启动约 3 秒后及之后每 10 分钟（可用 `HG_TOKEN_CHECK_INTERVAL_MS` 调整，最小 1 秒）调用官方首页轻量接口验证 `official_token.txt` 是否有效；失败时记录一次 `[official-token] invalid or expired; update official_token.txt: ...` 告警，恢复后记录 `[official-token] valid again`。
+- `/healthz` 增加 `officialToken`（`unknown/ok/invalid`）与 `officialTokenCheckedAt`，便于外部监控判断官方 token 状态。
+- 验证：`node --check server.js` 通过；重启后 `/healthz` 从 `officialToken:"unknown"` 更新为 `officialToken:"ok"` 且 `checkedAt` 正常；首页、社区、6 路并发 m3u8 与 `lsjsec` 播放链路回归正常，`hg-drama-api` 为 `active`。
