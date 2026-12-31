@@ -154,3 +154,10 @@ systemd 单元使用临时用户并仅绑定回环地址。TLS 由现有 Caddy �
 - 问题原因：`DOMAIN_CONFIG.dramaChannelConfig` 为旧配置，`bottomTabTitle` 为空、`tabs` 为空，导致客户端短剧频道没有可用 `moduleId`，请求 `/api/app/media/drama/home` 时未带 `moduleId`，官方接口只返回空结构，短剧页显示为空。
 - 修复：将 `dramaChannelConfig` 更新为官方当前配置：标题「短剧」，保留 `live`、`douyin` 入口，补齐 `ai_drama`（AI短剧，`6a9bf75234f94ed003a8fc63`）和 `hot_drama`（热门短剧，`6a9bf63934f94ed003a8fc60`）的 `moduleId`。
 - 验证：`node --check server.js` 通过；`/api/app/ping/domain` 返回新的短剧频道配置；带对应 `moduleId` 的 `/api/app/media/drama/home` 均返回包含 `banners/grid/topics` 的完整数据；服务 `hg-drama-api` 状态 `active`。
+
+## 2026-12-31 补齐预售金币视频列表与首页缺失配置
+
+- 修复 `GET /api/app/video_gold_coin/list`：此前接口写死返回空 `list`，导致预售页/金币视频页没有内容。现转发官方同接口（默认补齐 `pageNumber=1&pageSize=20`），将真实列表的 `vidId` 映射为本地播放地址并保留本地预售 `activityDetail` 状态；官方异常时回退原空列表兜底。线上返回 8 条真实预售视频。
+- 补齐 `DOMAIN_CONFIG` 中缺失或为空的官方展示配置：`jgArea`（精选区 5 项）、`hotSearchTerms`（8 个热搜词）、`searchHintWord`（7 个搜索提示词）、`bannerJump`/`bannerJumpList`（升级横幅）、`advancePage`（预售页背景/按钮素材）、`shortDramaEntryPopupEnabled`、`personalCenterBackground`、`signIcon`、`darkWebImg`/`darkWebIconName`、`darkWebVipName`/`privateZoneVipName`、`ads`、`louFengH5`、`dataBuriedPoint`、`qmdlUrl`、`aiMateH5`、`returnSaleVipIds`、`reportUrl`、`reportSdkConfig`、`aiSwitchConf`，并将 `sourceList` 对齐官方完整类型（含 FAQ、GUIDE、AppStore、TELEGRAM、WELFARE、ACT、PROXYRULE、SHARE、LAND、QRCODE、preSaleBgImg、AUDIO），官方 CDN 线路保持不变。
+- 保留本地支付/预售逻辑：`advanceStatus` 仍由本地 `/api/app/product/advanceStatus` 动态返回，`paymentStatusPopup`/`paymentGuide` 等支付引导配置未改动。
+- 验证：`node --check server.js` 通过；`/api/app/ping/domain` 返回 `jgArea=5`、`hotSearchTerms=8`、`advancePage.pageBackground` 非空、`bannerJumpList=2`、`sourceList` 含 15 种类型；`/api/app/video_gold_coin/list` 返回 `total=8, list=8` 且首条播放地址指向本地 `/api/app/vid/m3u8/v/<vid>.m3u8`；短剧 `media/drama/home` 仍返回 `banners=20, grid=20`；服务 `hg-drama-api` 为 `active`。
