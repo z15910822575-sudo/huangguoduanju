@@ -115,3 +115,10 @@ systemd 单元使用临时用户并仅绑定回环地址。TLS 由现有 Caddy �
 - 补齐 IM 基础 REST 接口：`/api/app/im/token`、`/api/app/im/user-id`、`/api/app/im/friend/ensure`、`/api/app/im/message/send`、`/api/app/im/ad`、`/api/app/im/domains/config`，IM 开关仍保持 `imEnabled:false`。
 - 新增 `/api/app/ping/store_url` 本地占位返回；新增 `/api/app/userDetail/batch` 本地批量用户资料查询。
 - 说明：直播官方接口当前返回参数错误，已做安全空数据兜底；真实广告 SDK、短信验证码、手机号一键登录、IM 长连接、真实支付 SDK 不在本轮范围内。
+
+## 2026-12-31 直播真实数据接入
+
+- 排查确认官方直播接口必传 `time`（秒级时间戳），主播列表额外需要 `id`（国家模块 ID）、`tagId`、`showType=20`、`pageNumber`、`pageSize`。
+- `/api/app/live/*` POST 转发时自动补齐：`time`、`anchor/watch` 的 `id`、`anchor/list` 的缺省 `id`/`tagId`/`showType=20`/分页参数，修复此前官方返回 `Param error` 的问题。
+- 直播官方异常兜底结构调整为：模块接口 `{module:[],recom:[]}`，主播列表 `{list:[],hasNext:false,total:0}`，观看详情返回空主播字段对象。
+- 线上验证：直播模块返回 7 个国家模块、6 组推荐主播；按国家模块查询主播列表返回 20 条真实主播且 `hasNext:true`；观看详情返回真实主播昵称、在线状态、HLS 地址和观看人数，`hg-drama-api` 为 `active`。

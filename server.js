@@ -3567,6 +3567,19 @@ function createHttpServer() {
         const uid = Number(searchParams.get('uid') || DEFAULT_UID);
         const payload = body && typeof body === 'object' && !Array.isArray(body) ? { ...body } : {};
         delete payload.uid;
+        if (pathname.startsWith('/api/app/live/')) {
+          if (!payload.time && payload.time !== 0) payload.time = Math.floor(Date.now() / 1000);
+          if (pathname.includes('/anchor/list/')) {
+            if (!payload.id) payload.id = payload.tagId || payload.moduleId || '';
+            if (payload.tagId === undefined || payload.tagId === null) payload.tagId = '';
+            payload.showType = 20;
+            const pn = Number(payload.pageNumber || payload.pageNum || payload.page || 1);
+            payload.pageNumber = Number.isFinite(pn) && pn > 0 ? pn : 1;
+            const ps = Number(payload.pageSize || payload.size || 20);
+            payload.pageSize = Number.isFinite(ps) && ps > 0 ? ps : 20;
+          }
+          if (pathname.includes('/anchor/watch/') && !payload.id && payload.anchorId) payload.id = payload.anchorId;
+        }
         const forwardParams = new URLSearchParams(searchParams);
         forwardParams.delete('uid');
         const query = forwardParams.toString() ? `?${forwardParams.toString()}` : '';
@@ -3574,8 +3587,10 @@ function createHttpServer() {
           let data = await officialApiJsonPost(`${pathname}${query}`, payload);
           if (pathname.startsWith('/api/app/live/') && (!data || typeof data !== 'object' || Array.isArray(data))) {
             data = pathname.includes('/watch/')
-              ? { isOnline: false, playUrl: '', streamUrl: '' }
-              : { list: [], hasNext: false, total: 0, community_module: null };
+              ? { id: '', name: '', coverImg: '', url: '', country: '', vidWidth: 0, vidHeight: 0, isOnline: false, isNew: false, viewCount: 0 }
+              : (pathname.includes('/module/list/')
+                ? { module: [], recom: [] }
+                : { list: [], hasNext: false, total: 0 });
           }
           if (pathname.startsWith('/api/app/media')) rewriteDramaPayload(data, uid);
           rewriteContentVideos(data, uid);
@@ -3584,8 +3599,10 @@ function createHttpServer() {
         } catch {
           if (pathname.startsWith('/api/app/live/')) {
             const fallback = pathname.includes('/watch/')
-              ? { isOnline: false, playUrl: '', streamUrl: '' }
-              : { list: [], hasNext: false, total: 0, community_module: null };
+              ? { id: '', name: '', coverImg: '', url: '', country: '', vidWidth: 0, vidHeight: 0, isOnline: false, isNew: false, viewCount: 0 }
+              : (pathname.includes('/module/list/')
+                ? { module: [], recom: [] }
+                : { list: [], hasNext: false, total: 0 });
             sendJson(request, response, 200, encryptedResponse(fallback));
             return;
           }
