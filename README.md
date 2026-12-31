@@ -87,3 +87,15 @@ systemd 单元使用临时用户并仅绑定回环地址。TLS 由现有 Caddy �
 - 兼容收藏按钮可能复用 `/api/app/comment/send` 的无正文请求：当请求不含评论文本且携带 `likeType` 时按书架删除处理，携带媒体 ID 时按书架添加处理。
 - 添加书架时会优先使用请求内嵌的媒体对象；仅传 ID 时尝试调用官方 `/api/app/media/info?id=<id>` 补全标题与封面，失败则保留本地精简记录。
 - 验证：`node --check server.js` 通过；线上测试 `list` 空列表、`add`、`list` 返回记录、`del` 后恢复空列表、`my_buy` 空列表均正常，服务 `hg-drama-api` 为 `active`。
+
+## 2026-12-31 个人中心与运营接口补齐
+
+- 意见反馈：`POST /api/app/mine/feedback` 将反馈内容、联系方式、图片持久化到用户 `feedback` 与全局 `feedback`；`GET` 可查询本人反馈记录。
+- 作品删除：`/api/app/mine/publish/delete` 按作品 ID 校验作者后删除帖子并清理关联评论。
+- 邀请体系：`/api/app/userinvite/info` 为每个用户生成固定邀请码（如 `HGxxxx`），返回邀请人数与列表；`/api/app/userinvite/userlist` 分页返回已绑定邀请用户；`/api/app/mine/inviteBind` 校验邀请码、禁止自邀和重复绑定，并记录邀请关系与邀请人记录。
+- 账单与收益：`/api/app/mine/zhangdan` 按月份返回交易明细、收入和支出汇总；`/api/app/mine/iIncomes` 返回正向收益/奖励/充值记录。
+- 提现与充提记录：`GET|POST /api/app/withdraw/order` 支持查询充提列表和提交提现申请，提现记录写入用户 `withdrawals` 与交易流水。
+- 背包与优惠券：`/api/app/backpack` 汇总积分兑换物品、观影券和优惠券；`/api/app/coupon/list` 返回可用优惠券及观影券。
+- 分享与证书：`/api/app/share/output` 生成并记录分享链接；`/api/app/mine/certificate/qr` 返回证书二维码信息。
+- 账号迁移状态：`/api/app/mine/migration/status|verify|confirm|cancel` 维护用户迁移状态机并持久化。
+- 验证：Syntax 检查通过；线上测试反馈提交/查询、邀请码绑定及邀请列表、账单/收益、提现申请与查询、背包/优惠券、分享输出、证书二维码、迁移状态查询与验证均返回正常，`hg-drama-api` 为 `active`。

@@ -197,6 +197,10 @@ function getUser(uid = DEFAULT_UID) {
   if (!user.follows || typeof user.follows !== 'object') user.follows = {};
   if (!user.mediaBookshelf || typeof user.mediaBookshelf !== 'object' || Array.isArray(user.mediaBookshelf)) user.mediaBookshelf = {};
   if (!user.mediaBuys || typeof user.mediaBuys !== 'object' || Array.isArray(user.mediaBuys)) user.mediaBuys = {};
+  if (!Array.isArray(user.feedback)) user.feedback = [];
+  if (!Array.isArray(user.withdrawals)) user.withdrawals = [];
+  if (!Array.isArray(user.coupons)) user.coupons = [];
+  if (!user.migration || typeof user.migration !== 'object') user.migration = { status: 'none', verified: false };
   if (!Array.isArray(appState.socialPosts)) appState.socialPosts = [];
   if (!Array.isArray(appState.socialComments)) appState.socialComments = [];
   return user;
@@ -277,6 +281,75 @@ async function mediaShelfAdd(uid, body) {
   saveAppState();
   console.log('[media-bookshelf-add]', uid, id, record.title || '-');
   return record;
+}
+
+function buildInviteCode(uid) {
+  return `HG${Number(uid || DEFAULT_UID).toString(36).toUpperCase()}`;
+}
+
+function ensureMyInviteCode(user) {
+  if (!user.myInviteCode) user.myInviteCode = buildInviteCode(user.uid);
+  return user.myInviteCode;
+}
+
+function findInviteUserByCode(code) {
+  const raw = String(code || '').trim();
+  if (!raw) return null;
+  const upper = raw.toUpperCase();
+  for (const u of Object.values(appState.users || {})) {
+    if (!u) continue;
+    const own = ensureMyInviteCode(getUser(u.uid));
+    if (own.toUpperCase() === upper || String(u.uid) === raw) return u;
+  }
+  if (/^HG[0-9A-Z]+$/i.test(raw)) {
+    const decoded = parseInt(raw.slice(2), 36);
+    if (Number.isFinite(decoded) && decoded > 0) return getUser(decoded);
+  }
+  return null;
+}
+
+function inviteUserSummary(u) {
+  const uid = Number(u.uid || 0);
+  const profile = getUserProfile(uid);
+  return {
+    uid,
+    userID: uid,
+    name: profile.name || (u.profile && u.profile.name) || `用户${uid}`,
+    nickname: profile.name || `用户${uid}`,
+    portrait: profile.portrait || '',
+    avatar: profile.portrait || '',
+    inviteTime: u.invitedAt || u.createdAt || '',
+    createdAt: u.invitedAt || u.createdAt || '',
+    status: 1,
+  };
+}
+
+function buildBillEntry(t, index) {
+  const at = t && (t.at || t.createdAt || t.time) || '';
+  const coins = Number(t && t.coins || 0);
+  const money = Number(t && t.money || 0);
+  const type = String(t && t.type || '');
+  const titleMap = {
+    watch: '金币解锁视频', drama_watch: '金币解锁短剧', recharge: '充值', reward: '奖励发放',
+    checkin: '签到奖励', withdraw: '提现', integral: '积分兑换',
+  };
+  return {
+    id: String(t && (t.orderId || t.id) || `${type || 'tx'}-${index || 0}-${at}`),
+    type,
+    title: String(t && (t.title || t.desc || titleMap[type]) || '账户变动'),
+    desc: String(t && (t.desc || t.title || titleMap[type]) || ''),
+    coins,
+    integral: Number(t && t.integral || 0),
+    money,
+    amount: money || coins,
+    status: 1,
+    orderId: String(t && t.orderId || ''),
+    videoId: String(t && t.videoId || ''),
+    contentId: String(t && (t.contentId || '') || ''),
+    packageId: String(t && t.packageId || ''),
+    createdAt: at,
+    at,
+  };
 }
 
 function isVideoUnlocked(uid, videoId) {
@@ -2743,14 +2816,38 @@ function createHttpServer() {
     if (pathname === '/api/app/mine/inviteBind') {
       const uid = Number(searchParams.get('uid') || DEFAULT_UID);
       readJsonBody(request).then((body) => {
-        const inviteCode = String((body && (body.inviteCode || body.code || body.inviterCode)) || '').trim();
-        if (inviteCode) {
-          const user = ensureGrowthState(uid);
-          user.inviteCode = inviteCode;
-          completeGrowthTask(uid, (task) => task.title.includes('邀请'));
-          saveAppState();
+        const inviteCode = String((body && (body.inviteCode || body.code || body.inviterCode || body.inviteCodeStr)) || '').trim();
+        const user = ensureGrowthState(uid);
+        if (!inviteCode) {
+          sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: '请输入邀请码' }));
+          return;
         }
-        sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, msg: '绑定成功' }));
+        if (user.invitedBy) {
+          sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: '已绑定过邀请人' }));
+          return;
+        }
+        const myCode = ensureMyInviteCode(user);
+        if (inviteCode.toUpperCase() === myCode.toUpperCase() || String(uid) === inviteCode) {
+          sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: '不能填写自己的邀请码' }));
+          return;
+        }
+        const inviter = findInviteUserByCode(inviteCode);
+        const inviterUid = inviter ? Number(inviter.uid) : 0;
+        const normalized = inviter ? ensureMyInviteCode(inviter) : inviteCode;
+        user.invitedBy = normalized;
+        user.inviterCode = normalized;
+        user.inviteCode = normalized;
+        user.invitedAt = new Date().toISOString();
+        if (inviterUid) {
+          const inviterUser = getUser(inviterUid);
+          if (!Array.isArray(inviterUser.inviteRecords)) inviterUser.inviteRecords = [];
+          inviterUser.inviteRecords.unshift({ uid, at: user.invitedAt });
+          if (inviterUser.inviteRecords.length > 500) inviterUser.inviteRecords.length = 500;
+        }
+        completeGrowthTask(uid, (task) => task.title.includes('邀请'));
+        saveAppState();
+        console.log('[invite-bind]', uid, normalized, inviterUid);
+        sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, msg: '绑定成功', inviteCode: normalized, inviterUid }));
       }).catch(() => sendEncrypted(request, response, {}));
       return;
     }
@@ -2828,13 +2925,78 @@ function createHttpServer() {
       return;
     }
 
-    if (pathname === '/api/app/mine/feedback' || pathname === '/api/app/mine/publish/delete' || pathname === '/api/app/mine/mobileLoginOnly') {
+    if (pathname === '/api/app/mine/feedback') {
+      if (request.method === 'GET' || request.method === 'HEAD') {
+        const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+        const list = getUser(uid).feedback || [];
+        sendEncrypted(request, response, { list, hasNext: false, total: list.length });
+        return;
+      }
+      readJsonBody(request).then((body) => {
+        const uid = Number((body && body.uid) || searchParams.get('uid') || DEFAULT_UID);
+        const user = getUser(uid);
+        const content = String((body && (body.content || body.text || body.desc || body.message || body.feedback || body.remark)) || '').trim();
+        if (!content) {
+          sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: '请填写反馈内容' }));
+          return;
+        }
+        const record = {
+          id: `fb${Date.now()}`,
+          uid,
+          content,
+          contact: String((body && (body.contact || body.mobile || body.phone || body.email)) || ''),
+          type: (body && (body.type || body.feedbackType)) || 0,
+          images: Array.isArray(body && (body.images || body.pics || body.imgs)) ? (body.images || body.pics || body.imgs) : [],
+          status: 1,
+          createdAt: new Date().toISOString(),
+        };
+        user.feedback.unshift(record);
+        if (user.feedback.length > 100) user.feedback.length = 100;
+        if (!Array.isArray(appState.feedback)) appState.feedback = [];
+        appState.feedback.unshift(record);
+        if (appState.feedback.length > 1000) appState.feedback.length = 1000;
+        saveAppState();
+        console.log('[feedback]', uid, content.slice(0, 60));
+        sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, msg: '提交成功', id: record.id, feedback: record }));
+      }).catch(() => sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: '提交失败' })));
+      return;
+    }
+
+    if (pathname === '/api/app/mine/publish/delete') {
+      const doDelete = (body) => {
+        const uid = Number((body && body.uid) || searchParams.get('uid') || DEFAULT_UID);
+        const id = String((body && (body.id || body.postID || body.postId || body.contentID || body.contentId || body.pid)) || searchParams.get('id') || searchParams.get('postId') || '').trim();
+        const idx = (appState.socialPosts || []).findIndex((p) => p && String(p.id) === id);
+        if (!id || idx < 0) {
+          sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: '作品不存在或已删除' }));
+          return;
+        }
+        const post = appState.socialPosts[idx];
+        if (post.uid !== undefined && Number(post.uid) !== uid) {
+          sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: '无权删除该作品' }));
+          return;
+        }
+        appState.socialPosts.splice(idx, 1);
+        appState.socialComments = (appState.socialComments || []).filter((c) => c && String(c.contentId || '') !== id);
+        saveAppState();
+        sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, msg: '删除成功', deleted: true, id }));
+      };
+      if (request.method === 'GET' || request.method === 'HEAD') doDelete(Object.fromEntries(searchParams.entries()));
+      else readJsonBody(request).then(doDelete).catch(() => sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: '删除失败' })));
+      return;
+    }
+
+    if (pathname === '/api/app/mine/mobileLoginOnly') {
       sendEncrypted(request, response, {});
       return;
     }
 
     if (pathname === '/api/app/mine/iIncomes') {
-      sendEncrypted(request, response, { hasNext: false, list: [] });
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      const user = getUser(uid);
+      const incomes = (user.transactions || []).filter((t) => t && (Number(t.coins || 0) > 0 || Number(t.money || 0) > 0 || Number(t.integral || 0) > 0 || ['reward', 'recharge', 'checkin'].includes(String(t.type || ''))));
+      const list = incomes.map((t, i) => buildBillEntry(t, i));
+      sendEncrypted(request, response, { list, hasNext: false, total: list.length });
       return;
     }
 
@@ -2887,10 +3049,195 @@ function createHttpServer() {
       const uid = Number(searchParams.get('uid') || DEFAULT_UID);
       const user = getUser(uid);
       const now = new Date();
+      const qMonth = Number(searchParams.get('month') || searchParams.get('m') || 0);
+      const qYear = Number(searchParams.get('year') || searchParams.get('y') || 0);
+      const month = qMonth > 0 ? qMonth : now.getMonth() + 1;
+      const year = qYear > 0 ? qYear : now.getFullYear();
+      let txs = (user.transactions || []).slice();
+      if (qMonth > 0 || qYear > 0) {
+        txs = txs.filter((t) => {
+          const d = new Date(t.at || t.createdAt || 0);
+          if (Number.isNaN(d.getTime())) return false;
+          return d.getMonth() + 1 === month && d.getFullYear() === year;
+        });
+      }
+      const list = txs.map((t, i) => buildBillEntry(t, i));
+      const incomeCoins = txs.reduce((acc, t) => acc + Math.max(0, Number(t.coins || 0)), 0);
+      const expendCoins = txs.reduce((acc, t) => acc + Math.min(0, Number(t.coins || 0)), 0);
+      const incomeMoney = txs.reduce((acc, t) => acc + Math.max(0, Number(t.money || 0)), 0);
       sendEncrypted(request, response, {
-        income: '0.00', expenditure: (Number(user.wallet.consumption || 0) / 10).toFixed(2),
-        hasNext: false, list: [], haxNextMonth: false, month: now.getMonth() + 1, year: now.getFullYear(),
+        income: (incomeMoney / 100).toFixed(2),
+        incomeCoins,
+        expenditure: (Math.abs(expendCoins || Number(user.wallet.consumption || 0)) / 10).toFixed(2),
+        expenditureCoins: Math.abs(expendCoins),
+        hasNext: false,
+        list,
+        haxNextMonth: false,
+        month,
+        year,
       });
+      return;
+    }
+
+    if (pathname === '/api/app/withdraw/order') {
+      if (request.method === 'GET' || request.method === 'HEAD') {
+        const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+        const user = getUser(uid);
+        const kind = String(searchParams.get('type') || searchParams.get('orderType') || '').toLowerCase();
+        const withdrawals = (user.withdrawals || []).map((w, i) => ({ ...w, orderType: 'withdraw', title: w.title || '提现', createdAt: w.createdAt || w.at || '' }));
+        const recharges = (user.orders || []).map((o, i) => ({
+          ...o, orderType: 'recharge', title: o.title || `充值 ${o.typeName || ''}`.trim(),
+          amount: o.amount || o.coins || 0, status: Number(o.status || 1),
+          createdAt: o.createdAt || o.at || '', time: o.at || o.createdAt || '',
+        }));
+        let list = [...withdrawals, ...recharges];
+        if (kind.includes('withdraw') || kind === 'withdrawal') list = withdrawals;
+        else if (kind.includes('recharge')) list = recharges;
+        list.sort((a, b) => new Date(b.createdAt || b.time || 0) - new Date(a.createdAt || a.time || 0));
+        sendEncrypted(request, response, { list, hasNext: false, total: list.length, orders: list });
+        return;
+      }
+      readJsonBody(request).then((body) => {
+        const uid = Number((body && body.uid) || searchParams.get('uid') || DEFAULT_UID);
+        const user = getUser(uid);
+        const amount = Number((body && (body.amount || body.money || body.coins)) || 0);
+        if (!(amount > 0)) {
+          sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: '提现金额不正确' }));
+          return;
+        }
+        const record = {
+          id: `WD${Date.now()}`,
+          orderId: `WD${Date.now()}`,
+          uid, amount, money: amount, coins: 0,
+          type: 'withdraw', orderType: 'withdraw', title: '提现申请',
+          account: String((body && (body.account || body.alipay || body.bankCard || body.walletAddress || body.address)) || ''),
+          status: 1, statusText: '处理中',
+          createdAt: new Date().toISOString(), at: new Date().toISOString(),
+        };
+        user.withdrawals.unshift(record);
+        if (user.withdrawals.length > 100) user.withdrawals.length = 100;
+        user.transactions.unshift({ type: 'withdraw', orderId: record.orderId, coins: 0, money: -amount, at: record.createdAt });
+        if (user.transactions.length > 200) user.transactions.length = 200;
+        saveAppState();
+        console.log('[withdraw-order]', uid, amount);
+        sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, msg: '提现申请已提交', order: record, data: record }));
+      }).catch(() => sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: '提交失败' })));
+      return;
+    }
+
+    if (pathname === '/api/app/backpack') {
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      const user = ensureGrowthState(uid);
+      const list = [];
+      for (const [itemId, raw] of Object.entries(user.integralItems || {})) {
+        const count = typeof raw === 'number' ? raw : Number(raw && (raw.count || raw.num || raw.quantity) || 0);
+        if (!(count > 0)) continue;
+        const product = LOCAL_INTEGRAL_PRODUCTS.find((p) => p.id === itemId);
+        list.push({
+          id: itemId, itemId, name: (product && product.name) || (raw && raw.name) || '兑换物品',
+          title: (product && product.name) || (raw && raw.name) || '兑换物品',
+          type: (product && product.type) || (raw && raw.type) || 0,
+          count, num: count, quantity: count,
+          img: (product && product.img) || '', expireAt: '', status: 1,
+        });
+      }
+      const watchCoupons = Number(user.watchCoupons || 0);
+      if (watchCoupons > 0) list.push({ id: 'watch_coupon', itemId: 'watch_coupon', name: '观影券', title: '观影券', type: 4, count: watchCoupons, num: watchCoupons, quantity: watchCoupons, status: 1 });
+      for (const c of (user.coupons || [])) list.push({ ...c, count: Number(c.count || 1), num: Number(c.count || 1) });
+      sendEncrypted(request, response, { list, backpack: list, hasNext: false, total: list.length });
+      return;
+    }
+
+    if (pathname === '/api/app/coupon/list') {
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      const user = ensureGrowthState(uid);
+      const list = [];
+      for (const c of (user.coupons || [])) {
+        list.push({
+          id: c.id || `cp${Date.now()}`, couponId: c.id || '', title: c.title || c.name || '优惠券',
+          name: c.name || c.title || '优惠券', type: c.type || 0, amount: Number(c.amount || 0),
+          count: Number(c.count || 1), status: Number(c.status || 0), expireAt: c.expireAt || '',
+          desc: c.desc || '', createdAt: c.createdAt || '',
+        });
+      }
+      const watchCoupons = Number(user.watchCoupons || 0);
+      if (watchCoupons > 0) {
+        for (let i = 0; i < Math.min(watchCoupons, 20); i += 1) {
+          list.push({
+            id: `watch-coupon-${i + 1}`, couponId: 'watch_coupon', title: '观影券', name: '观影券',
+            type: 4, amount: 1, count: 1, status: 0, expireAt: '', desc: '可免费观看一部视频', createdAt: '',
+          });
+        }
+      }
+      sendEncrypted(request, response, { list, hasNext: false, total: list.length });
+      return;
+    }
+
+    if (pathname === '/api/app/share/output') {
+      const buildShare = (body) => {
+        const uid = Number((body && body.uid) || searchParams.get('uid') || DEFAULT_UID);
+        const user = getUser(uid);
+        const contentId = String((body && (body.contentId || body.contentID || body.videoId || body.videoID || body.id || body.postId)) || searchParams.get('id') || '').trim();
+        const id = `sh${Date.now()}`;
+        const url = `${LOCAL_PUBLIC_BASE}/share/${id}`;
+        const record = { id, uid, contentId, url, shareUrl: url, title: String((body && (body.title || body.name)) || ''), createdAt: new Date().toISOString() };
+        if (!Array.isArray(user.shareRecords)) user.shareRecords = [];
+        user.shareRecords.unshift(record);
+        if (user.shareRecords.length > 100) user.shareRecords.length = 100;
+        saveAppState();
+        sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, ...record }));
+      };
+      if (request.method === 'GET' || request.method === 'HEAD') buildShare(Object.fromEntries(searchParams.entries()));
+      else readJsonBody(request).then(buildShare).catch(() => sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: '生成失败' })));
+      return;
+    }
+
+    if (pathname === '/api/app/mine/certificate/qr') {
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      const code = `CERT${uid}`;
+      sendEncrypted(request, response, {
+        success: true, status: 1, qrCode: '', code,
+        url: `${LOCAL_PUBLIC_BASE}/mine/certificate/${code}`,
+        verifyUrl: `${LOCAL_PUBLIC_BASE}/mine/certificate/${code}`,
+        expireAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+      });
+      return;
+    }
+
+    if (pathname === '/api/app/mine/migration/status' || pathname === '/api/app/mine/migration/verify' || pathname === '/api/app/mine/migration/confirm' || pathname === '/api/app/mine/migration/cancel') {
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      const user = getUser(uid);
+      if (!user.migration || typeof user.migration !== 'object') user.migration = { status: 'none', verified: false };
+      const respond = (extra) => {
+        const m = user.migration || { status: 'none', verified: false };
+        const { status: _mStatus, ...mRest } = m;
+        sendJson(request, response, 200, encryptedResponse({
+          success: true, status: 1, migrationStatus: m.status || 'none', verified: Boolean(m.verified),
+          canMigration: m.status !== 'done', ...mRest, ...(extra || {}),
+        }));
+      };
+      if (pathname.endsWith('/status')) {
+        respond();
+        return;
+      }
+      readJsonBody(request).then((body) => {
+        const action = pathname.split('/').pop();
+        if (action === 'verify') {
+          user.migration.verified = true;
+          if (user.migration.status === 'none') user.migration.status = 'verified';
+        } else if (action === 'confirm') {
+          user.migration.verified = true;
+          user.migration.status = 'done';
+          user.migration.confirmedAt = new Date().toISOString();
+          user.migration.code = String((body && (body.code || body.migrationCode || body.verifyCode)) || `MG${uid}${Date.now().toString(36).toUpperCase()}`);
+        } else if (action === 'cancel') {
+          user.migration = { status: 'none', verified: false };
+          user.migration.cancelledAt = new Date().toISOString();
+        }
+        user.migration.updatedAt = new Date().toISOString();
+        saveAppState();
+        respond();
+      }).catch(() => respond());
       return;
     }
 
@@ -3043,12 +3390,30 @@ function createHttpServer() {
     }
 
     if (pathname === '/api/app/userinvite/info' || pathname === '/api/app/mine/userinvite/info') {
-      sendEncrypted(request, response, { inviterCode: '', totalInvite: 0, list: [] });
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      const user = getUser(uid);
+      const code = ensureMyInviteCode(user);
+      const invitees = Object.values(appState.users || {}).filter((u) => u && String(u.invitedBy || '') === String(code));
+      const list = invitees.map(inviteUserSummary);
+      saveAppState();
+      sendEncrypted(request, response, {
+        inviterCode: code, inviteCode: code, code, myInviteCode: code,
+        totalInvite: list.length, inviteCount: list.length, total: list.length,
+        rewardCoins: list.length * 0, list, hasNext: false,
+      });
       return;
     }
 
     if (pathname === '/api/app/userinvite/userlist' || pathname === '/api/app/mine/userinvite/userlist') {
-      sendEncrypted(request, response, { list: [], hasNext: false });
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      const user = getUser(uid);
+      const code = ensureMyInviteCode(user);
+      const invitees = Object.values(appState.users || {}).filter((u) => u && String(u.invitedBy || '') === String(code)).map(inviteUserSummary);
+      const page = Math.max(1, Number(searchParams.get('page') || searchParams.get('pageNumber') || 1));
+      const size = Math.max(1, Number(searchParams.get('size') || searchParams.get('pageSize') || 20));
+      const start = (page - 1) * size;
+      const list = invitees.slice(start, start + size);
+      sendEncrypted(request, response, { list, hasNext: start + size < invitees.length, total: invitees.length });
       return;
     }
 
