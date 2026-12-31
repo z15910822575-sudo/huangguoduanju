@@ -296,3 +296,10 @@ systemd 单元使用临时用户并仅绑定回环地址。TLS 由现有 Caddy �
 - 新增 `checkOfficialTokenHealth`：服务启动约 3 秒后及之后每 10 分钟（可用 `HG_TOKEN_CHECK_INTERVAL_MS` 调整，最小 1 秒）调用官方首页轻量接口验证 `official_token.txt` 是否有效；失败时记录一次 `[official-token] invalid or expired; update official_token.txt: ...` 告警，恢复后记录 `[official-token] valid again`。
 - `/healthz` 增加 `officialToken`（`unknown/ok/invalid`）与 `officialTokenCheckedAt`，便于外部监控判断官方 token 状态。
 - 验证：`node --check server.js` 通过；重启后 `/healthz` 从 `officialToken:"unknown"` 更新为 `officialToken:"ok"` 且 `checkedAt` 正常；首页、社区、6 路并发 m3u8 与 `lsjsec` 播放链路回归正常，`hg-drama-api` 为 `active`。
+
+
+## 2027-01-01 关闭广告模块
+
+- 域名配置 `DOMAIN_CONFIG.ads.adsInfoList` 清空为空数组，`/api/app/ping/domain` 与 `/ping/domain/refresh` 不再下发启动页/弹窗广告数据。
+- 拦截 `/api/app/ads/` 全部接口，不再转发官方广告 SDK：`POST /api/app/ads/bootstrap` 返回 `{"enabled":false}`，`GET /api/app/ads/list` 返回 `{"ads":[]}`，其他广告接口返回空对象 `{}`。
+- 验证：`node --check server.js` 通过；线上 `/api/app/ping/domain` 返回 `ads.adsInfoList=0`、`ssp=false`；`/api/app/ads/bootstrap` 返回 `enabled:false`，`/api/app/ads/list` 返回 `ads:[]`，首页仍正常返回视频，`hg-drama-api` 为 `active`。
