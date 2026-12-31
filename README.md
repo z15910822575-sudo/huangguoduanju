@@ -181,3 +181,11 @@ systemd 单元使用临时用户并仅绑定回环地址。TLS 由现有 Caddy �
 - 修复 `GET /api/app/vid/recommend/list`：官方接口返回空 `list`（客户端频繁调用用于推荐/热榜列表），新增本地兜底：官方为空时取官方首页真实视频，按 `pageNumber/pageSize` 分页返回，并写入当前 `updatedAt`；播放地址改写为本地 m3u8。
 - 修复短剧频道空的 `热门短剧`（`6a9bf63934f94ed003a8fc60`）与 `AI短剧`（`6a9bf75234f94ed003a8fc63`）模块：官方返回 `enabled:false` 空数据；新增 `/api/app/media/drama/home` 本地兜底，空模块时复用官方 `优质短剧` 模块（`6ad5e781d7e9ef93f321ed2b`）的 20 条 grid、20 条 banners、8 个 topics，并将 `moduleId` 保持为请求的 tab，执行 `rewriteDramaPayload`/`socialRewritePayload` 保持本地播放与社区改写。
 - 验证：`/api/app/vid/recommend/list` 返回 `list=20, hasNext=true, updatedAt` 非空且首条为本地 m3u8；短剧四个模块 `黄果原创/优质短剧/热门短剧/AI短剧` 均返回 `enabled:true, banners=20, grid=20, topics=6~8`；`node --check server.js` 通过，`hg-drama-api` 为 `active`。
+
+## 2026-12-31 广告 SDK 接口转发与其余模块复查
+
+- 修复 `/api/app/ads/bootstrap`、`/api/app/ads/click/stat` 等广告接口：此前 POST 请求未在转发白名单内导致 405/5020，客户端广告 SDK 无法初始化；现已加入 POST 转发白名单，POST `/api/app/ads/bootstrap` 返回 200（官方当前返回 `{"enabled":false}`）。
+- 复查直播接口：`POST /api/app/live/module/list/91porn` 返回 7 个分类；带分类 id 的 `live/anchor/list/91porn` 与真实主播 id 的 `live/anchor/watch/91porn` 均返回真实主播列表和播放地址。
+- 复查 AI 接口：`ai/mod/list`、`ai/mod/v2/list` 正常返回模型/分类；任务、积分、签到、钱包、账单、邀请、会员商品接口均有数据。
+- 记录：单个视频 `66fde468ea4fb7e3f6bd8f5a` 的 m3u8 仍返回 502（上游片源/CDN 问题，非路由问题）；`/api/app/aimatev2/url` 官方上游暂不可用。
+- 验证：`node --check server.js` 通过，`hg-drama-api` 为 `active`。

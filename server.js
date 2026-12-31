@@ -4289,6 +4289,7 @@ function createHttpServer() {
       || pathname.startsWith('/api/app/ai_text_to_novel/')
       || pathname.startsWith('/api/app/aimatev2/')
       || pathname.startsWith('/api/app/aiplaza/')
+      || pathname.startsWith('/api/app/ads/')
     )) {
       readJsonBody(request).then(async (body) => {
         const uid = Number(searchParams.get('uid') || DEFAULT_UID);
