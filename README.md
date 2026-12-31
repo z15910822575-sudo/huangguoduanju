@@ -148,3 +148,9 @@ systemd 单元使用临时用户并仅绑定回环地址。TLS 由现有 Caddy �
 - 后台修改直接作用于服务进程的 `appState` 并 `saveAppState()` 写入 `state.json`，客户端接口实时生效；所有写操作写入 `adminAuditLogs` 并可在“操作审计”查看；停用的兑换码客户端兑换会返回“兑换失败”。
 - 新增 MySQL 部署文档 `docs/SQL_DEPLOYMENT.md` 与建库建表脚本 `sql/schema.sql`：数据库 `huangguo_drama`（MySQL 8.0+ / utf8mb4），共 32 张表，覆盖用户、设备映射、钱包、会员、预售、订单、流水、解锁、点赞收藏关注、书架、签到任务、积分兑换、提现、反馈、社区、下载、迁移、后台账号与审计等；文档写明每张表字段、部署授权、导入验证、备份恢复与 `state.json` 映射。当前线上运行时仍以 `state.json` 为权威存储，SQL 用于后续迁移和报表持久化。
 - 验证：`node --check server.js` 通过；临时 MySQL 实例执行 `schema.sql` 成功创建 32 张表；本地临时实例验证后台登录、全部读写接口与 state.json 持久化；线上 `GET /admin` 返回 200，登录/概览/用户/订单/反馈/提现/兑换码/审计接口正常，`/healthz` 与客户端设备登录无回归，`hg-drama-api` 为 `active`。
+
+## 2026-12-31 修复短剧频道配置导致短剧页为空
+
+- 问题原因：`DOMAIN_CONFIG.dramaChannelConfig` 为旧配置，`bottomTabTitle` 为空、`tabs` 为空，导致客户端短剧频道没有可用 `moduleId`，请求 `/api/app/media/drama/home` 时未带 `moduleId`，官方接口只返回空结构，短剧页显示为空。
+- 修复：将 `dramaChannelConfig` 更新为官方当前配置：标题「短剧」，保留 `live`、`douyin` 入口，补齐 `ai_drama`（AI短剧，`6a9bf75234f94ed003a8fc63`）和 `hot_drama`（热门短剧，`6a9bf63934f94ed003a8fc60`）的 `moduleId`。
+- 验证：`node --check server.js` 通过；`/api/app/ping/domain` 返回新的短剧频道配置；带对应 `moduleId` 的 `/api/app/media/drama/home` 均返回包含 `banners/grid/topics` 的完整数据；服务 `hg-drama-api` 状态 `active`。
