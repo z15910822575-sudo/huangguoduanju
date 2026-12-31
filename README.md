@@ -260,3 +260,12 @@ systemd 单元使用临时用户并仅绑定回环地址。TLS 由现有 Caddy �
 - 分享与证书落地页：`/share/output` 生成的分享链接、`/mine/certificate/qr` 生成的证书验证链接此前均 404，新增 `/share/<id>` 与 `/mine/certificate/<code>` 轻量 HTML 页面并做 HTML 转义。
 - 签到补领 `/api/app/checkin/claim_vip`：GET/HEAD 仅返回空对象，不再通过读请求触发补领奖励，保留 POST 正常补领。
 - 验证：`node --check` 通过；隔离实例验证首页 10 条视频均为本地 m3u8 地址且无坏片，视频模块无参请求返回 20 条 `allVideoInfo`，EP1 下载授权成功 / EP2 返回无片源提示，分享页与证书页返回 200 text/html，GET 补领不修改 `vipClaimDate`。线上部署后复测视频模块、分享/证书页与下载授权正常，`hg-drama-api` 为 `active`。
+
+
+## 2026-12-31 修复评论点赞、收藏/点赞列表、任务领取与已购短剧记录
+
+- 评论点赞/点踩：`/api/app/thumbsUp`、`/api/app/thumbsDown` 之前只解析视频/帖子 ID，客户端传 `cmtId/commentID` 时被忽略，表现为评论点赞无反应；现优先识别评论 ID 并写入用户点赞记录，`comment/list`、`comment/info` 的 `isLike/likeCount` 同步生效。
+- 收藏/点赞列表：`/api/app/mine/collect/infoList`、`/api/app/mine/like` 及 `GET /api/app/mine/collect` 对未命中缓存的视频统一异步调用官方 `vid/info` 补全标题封面并改写本地播放地址，避免重启后显示「已保存内容」空白卡片；官方查询失败时回退原记录，不阻塞列表返回。
+- 任务中心：`/api/app/task/do` 支持无需服务端校验的客户端任务（红包雨、每日广告点击+5积分、下载APP+10积分），`/api/app/task/receive` 对这三类任务也允许直接领取，仍按每日一次（下载APP仅一次）防重复；其余评论、发帖、邀请、VIP、充值、绑定手机等任务继续要求真实服务端行为完成。修复红包雨 `startAt/endAt` 原来固定 `02:00~02:01` 导致全天多数时间不可见/不可用的窗口，改为当日 `00:00:00~23:59:59`；一次性「金币充值+30积分」仅统计已支付充值订单，不再被未支付订单误触发完成。
+- 已购短剧：`spendCoinsForDrama` 解锁单集时同步写入用户 `mediaBuys`（包含 `mediaId`、`contentId`、标题、封面、播放时长、集数等），`/api/app/media/my_buy` 不再始终返回空列表。
+- 验证：`node --check server.js` 通过；隔离实例验证评论点赞/取消后 `isLike` 与 `likeCount` 正确变化，收藏列表可返回真实标题封面，广告任务 `task/do`→`task/receive` 成功加 5 积分且重复领取被拒，邀请任务仍拒绝客户端伪造完成，模拟充值到账后购买短剧单集成功扣币且 `media/my_buy` 返回对应记录。线上部署后任务窗口、短剧首页、金币视频列表与健康检查正常，`hg-drama-api` 为 `active`。
