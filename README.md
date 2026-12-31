@@ -4,6 +4,17 @@
 
 ## 最近更新
 
+### 2026-12-31：中低风险与运维项加固
+
+- 移除源码硬编码密钥与默认凭据：`HG_TICKET_SECRET` 未配置时启动随机生成并告警（生产需在 systemd 配置持久值，避免重启后已签发播放票据/链接失效）；管理员密码只读取 `HG_ADMIN_PASSWORD`，不再有 `HgAdmin@2026` 代码兜底；`ensureRedeemCodes` 不再写入 `HGDRAMA2026/HGVIP2026/HGDRAMA1/HGINTEGRAL2026` 默认兑换码。
+- 状态持久化：`saveAppState` 改为 100ms 防抖的异步串行写入，临时文件 `0600` 原子 rename，失败打印 `[state-save]` 日志并 2 秒重试；加载时自动收紧 `state.json` 为 `0600`；进程收到 `SIGTERM/SIGINT` 退出前同步刷盘。`readOfficialToken` 按文件 mtime/size 缓存，避免每请求重复读取磁盘。
+- 注册与邀请：设备登录新分配账号按真实来源 IP 限频，默认每 IP 每小时 20 个（`HG_DEVICE_REGISTER_LIMIT_PER_HOUR` 可调），超限返回 HTTP 429 `{code:4290,msg:"注册过于频繁，请稍后再试"}`；邀请绑定只接受已存在用户，未知邀请码返回“邀请码不存在或无效”，不再绑定幽灵邀请人。
+- 内容与限流：评论正文截断 500 字、发帖正文截断 2000 字并限制图片 9 张/标签 10 个；评论 30 次/分钟/用户、发帖与投稿 5 次/分钟/用户、App 全局 600 次/分钟/用户，超限返回 429/业务频繁提示；通用官方代理 GET 增加 10 秒内存缓存（上限 200 条），降低上游压力。
+- 视频与播放：`/api/app/vid/info` 缺少 `videoID` 返回 400，未知/无元数据的官方视频返回 404，不再回退本地 `HOME_VIDEOS[0]` 造成看错片；`m3u8` GET 只按已解锁/VIP 返回 preview/full，不再隐式扣金币，扣费解锁仅走 `/api/app/product/buy`、`/api/app/vid/play/consume` 等显式接口；播放计划/分片兜底解锁改为按当前请求 `uid` 查询，不再写死 `DEFAULT_UID`。
+- 下载与异常分支：钱包区分 `downloadCount`（累计成功下载）、`downloadTodayCount`（今日下载）、`downloadRemain`（今日剩余）；`/api/app/mine/download/use` 异常时返回 `success:false,status:400`，不再返回成功；`/api/app/vid/play` 参数非法返回 `isCan:false`；后台调整下载额度只修改 `downloadRemain`，不再改动累计次数。
+- 文件权限：`state.json` 写入与加载均收敛为 `0600`；部署时同步将线上 `official_token.txt` 设为 `hg-drama-api` 属主并 `chmod 600`。
+- 验证：隔离实例自动化测试通过（注册限频、后台强密码登录、非法充值、内容截断与评论/发帖限频、下载累计/今日/剩余语义及异常分支、播放上报参数校验、未知视频 404、未知邀请码拒绝、默认兑换码失效、非 VIP 的 m3u8 不自动扣币且显式购买后扣 10 币解锁、`state.json` 异步落盘且权限 600）；`node --check server.js` 通过。
+
 ### 2026-12-31：安全加固（App 登录鉴权、试看防绕过、支付订单化、提现冻结）
 
 - App 鉴权：所有 `/api/app/*`（除 `/api/app/mine/login`、`/api/app/ping/*` 与带票据媒体路径）必须携带登录返回的签名 token（兼容 `Authorization: Bearer <token>`、`x-token`、`token` 查询参数与 Cookie）。服务端从 token 解析 uid 并覆盖 query/body 中的 uid，禁止客户端伪造 uid 跨账号读写；无 token 或 token 失效返回 HTTP 401 `{code:4010,msg:"未登录或登录状态已失效"}`。

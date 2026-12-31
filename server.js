@@ -50,11 +50,27 @@ const videoInfoInflight = new Map();
 const keyCache = new Map();
 const segmentPlanCache = new Map();
 const segmentBufferCache = new Map();
+const proxyGetCache = new Map();
 
+const officialTokenCache = { path: OFFICIAL_TOKEN_FILE, mtimeMs: -1, size: -1, token: '' };
 function readOfficialToken() {
   try {
-    return fs.readFileSync(OFFICIAL_TOKEN_FILE, 'utf8').trim();
+    const stat = fs.statSync(OFFICIAL_TOKEN_FILE);
+    if (officialTokenCache.path === OFFICIAL_TOKEN_FILE
+      && officialTokenCache.mtimeMs === stat.mtimeMs
+      && officialTokenCache.size === stat.size) {
+      return officialTokenCache.token;
+    }
+    const token = fs.readFileSync(OFFICIAL_TOKEN_FILE, 'utf8').trim();
+    officialTokenCache.path = OFFICIAL_TOKEN_FILE;
+    officialTokenCache.mtimeMs = stat.mtimeMs;
+    officialTokenCache.size = stat.size;
+    officialTokenCache.token = token;
+    return token;
   } catch {
+    officialTokenCache.mtimeMs = -1;
+    officialTokenCache.size = -1;
+    officialTokenCache.token = '';
     return '';
   }
 }
@@ -136,7 +152,8 @@ async function officialApiJsonPost(pathname, body) {
 
 const VIDEO_PRICE_COINS = 10;
 const DEFAULT_UID = 1000001;
-const KEY_TICKET_SECRET = 'hg-drama-local-play-ticket-v1';
+const KEY_TICKET_SECRET = String(process.env.HG_TICKET_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+if (!String(process.env.HG_TICKET_SECRET || '').trim()) console.warn('[security] HG_TICKET_SECRET not set; using ephemeral signing secret');
 const STATE_DIR = (process.env.STATE_DIRECTORY || '').split(':')[0];
 const STATE_FILE = STATE_DIR ? path.join(STATE_DIR, 'state.json') : '';
 let appState = loadAppState();
@@ -147,6 +164,7 @@ function emptyWallet(uid) {
     incomePot: 0, consumption: 0, money: 0, takeOut: 0, performance: 0, vidIncome: 0,
     proxyIncome: 0, proxyConsumption: 0, rewardIncome: '0', dedIncome: '0', usdtAmount: 0,
     waliProxyIncome: 0, nudeChatIncome: '0', fruitCoin: 0, integral: 0, downloadCount: 0,
+    downloadTodayCount: 0, downloadRemain: 0, downloadDay: '',
     aiUndressFreeTimes: 0,
   };
 }
@@ -155,22 +173,124 @@ function loadAppState() {
   if (!STATE_FILE) return { users: {} };
   try {
     const parsed = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+    try { fs.chmodSync(STATE_FILE, 0o600); } catch {}
     return parsed && typeof parsed === 'object' && parsed.users ? parsed : { users: {} };
-  } catch {
+  } catch (error) {
+    if (error && error.code !== 'ENOENT') console.error('[state-load] failed:', error.message);
     return { users: {} };
+  }
+}
+
+let appStateSaveTimer = null;
+let appStateSaveRetryTimer = null;
+let appStateSaving = false;
+let appStateDirty = false;
+
+function stateTempPath() {
+  return `${STATE_FILE}.${process.pid}.tmp`;
+}
+
+function scheduleAppStateSave(delayMs = 100) {
+  if (!STATE_FILE) return;
+  appStateDirty = true;
+  if (appStateSaving) return;
+  if (appStateSaveTimer) return;
+  appStateSaveTimer = setTimeout(() => {
+    appStateSaveTimer = null;
+    flushAppState().catch((error) => console.error('[state-save] unexpected:', error && error.message));
+  }, Math.max(10, delayMs));
+  if (appStateSaveTimer.unref) appStateSaveTimer.unref();
+}
+
+async function flushAppState() {
+  if (!STATE_FILE) return;
+  if (appStateSaving) { appStateDirty = true; return; }
+  if (!appStateDirty) return;
+  appStateDirty = false;
+  appStateSaving = true;
+  const tmp = stateTempPath();
+  const snapshot = JSON.stringify(appState);
+  try {
+    fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
+    await fs.promises.writeFile(tmp, snapshot, { mode: 0o600 });
+    try { await fs.promises.chmod(tmp, 0o600); } catch {}
+    await fs.promises.rename(tmp, STATE_FILE);
+  } catch (error) {
+    appStateDirty = true;
+    console.error('[state-save] failed:', error && error.message);
+    try { fs.rmSync(tmp, { force: true }); } catch {}
+    if (!appStateSaveRetryTimer) {
+      appStateSaveRetryTimer = setTimeout(() => {
+        appStateSaveRetryTimer = null;
+        flushAppState().catch((err) => console.error('[state-save] retry failed:', err && err.message));
+      }, 2000);
+      if (appStateSaveRetryTimer.unref) appStateSaveRetryTimer.unref();
+    }
+  } finally {
+    appStateSaving = false;
+    if (appStateDirty && !appStateSaveTimer && !appStateSaveRetryTimer) scheduleAppStateSave(100);
+  }
+}
+
+function flushAppStateSync() {
+  if (!STATE_FILE || !appStateDirty) return;
+  const tmp = stateTempPath();
+  try {
+    fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
+    fs.writeFileSync(tmp, JSON.stringify(appState), { mode: 0o600 });
+    try { fs.chmodSync(tmp, 0o600); } catch {}
+    fs.renameSync(tmp, STATE_FILE);
+    appStateDirty = false;
+    console.log('[state-save] flushed on shutdown');
+  } catch (error) {
+    console.error('[state-save] shutdown flush failed:', error && error.message);
   }
 }
 
 function saveAppState() {
   if (!STATE_FILE) return;
-  try {
-    fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
-    const tmp = `${STATE_FILE}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(appState));
-    fs.renameSync(tmp, STATE_FILE);
-  } catch {
-    // keep serving in-memory state if disk is unavailable
+  scheduleAppStateSave();
+}
+
+const deviceRegisterAttempts = new Map();
+function checkDeviceRegisterRate(ip) {
+  const limitRaw = Number(process.env.HG_DEVICE_REGISTER_LIMIT_PER_HOUR || 20);
+  const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.trunc(limitRaw) : 20;
+  const key = String(ip || 'unknown').slice(0, 64);
+  const now = Date.now();
+  const windowMs = 60 * 60 * 1000;
+  let list = (deviceRegisterAttempts.get(key) || []).filter((t) => now - t < windowMs);
+  if (list.length >= limit) {
+    deviceRegisterAttempts.set(key, list);
+    return false;
   }
+  list.push(now);
+  deviceRegisterAttempts.set(key, list);
+  if (deviceRegisterAttempts.size > 5000) {
+    for (const [k, v] of deviceRegisterAttempts) {
+      if (!v || !v.some((t) => now - t < windowMs)) deviceRegisterAttempts.delete(k);
+    }
+  }
+  return true;
+}
+
+const actionRateMap = new Map();
+function checkActionRate(key, limit, windowMs) {
+  const k = String(key || '').slice(0, 160);
+  const now = Date.now();
+  let list = (actionRateMap.get(k) || []).filter((t) => now - t < windowMs);
+  if (list.length >= limit) {
+    actionRateMap.set(k, list);
+    return false;
+  }
+  list.push(now);
+  actionRateMap.set(k, list);
+  if (actionRateMap.size > 20000) {
+    for (const [rk, rv] of actionRateMap) {
+      if (!rv || !rv.some((t) => now - t < windowMs)) actionRateMap.delete(rk);
+    }
+  }
+  return true;
 }
 
 function getUser(uid = DEFAULT_UID) {
@@ -303,7 +423,9 @@ function findInviteUserByCode(code) {
   }
   if (/^HG[0-9A-Z]+$/i.test(raw)) {
     const decoded = parseInt(raw.slice(2), 36);
-    if (Number.isFinite(decoded) && decoded > 0) return getUser(decoded);
+    if (Number.isFinite(decoded) && decoded > 0 && appState.users && appState.users[String(decoded)]) {
+      return appState.users[String(decoded)];
+    }
   }
   return null;
 }
@@ -475,6 +597,7 @@ function syncDownloadWallet(uid = DEFAULT_UID) {
   if (!wallet.downloadDay || wallet.downloadDay !== today) {
     wallet.downloadDay = today;
     wallet.downloadRemain = vip ? 99999 : 0;
+    wallet.downloadTodayCount = 0;
     wallet.downloadVip = vip;
   }
   if (vip && wallet.downloadVip !== true) {
@@ -482,7 +605,8 @@ function syncDownloadWallet(uid = DEFAULT_UID) {
     wallet.downloadVip = true;
   }
   if (!vip) wallet.downloadVip = false;
-  wallet.downloadCount = Math.max(0, Number(wallet.downloadRemain || 0));
+  wallet.downloadCount = Math.max(0, Number(wallet.downloadCount || 0));
+  wallet.downloadTodayCount = Math.max(0, Number(wallet.downloadTodayCount || 0));
   return wallet;
 }
 
@@ -967,10 +1091,10 @@ function socialListComments(contentId, parentId, viewerUid = DEFAULT_UID) {
 }
 
 function socialRecordComment(uid, body) {
-  const text = String((body && (body.content || body.text || body.comment || body.message || body.msg)) || '').trim();
+  const text = String((body && (body.content || body.text || body.comment || body.message || body.msg)) || '').trim().slice(0, 500);
   if (!text) return null;
-  const contentId = String((body && (body.contentID || body.contentId || body.videoID || body.videoId || body.id || body.postID || body.postId)) || '');
-  const parentId = String((body && (body.quoteID || body.quoteId || body.parentID || body.parentId || body.replyTo || body.fstID)) || '');
+  const contentId = String((body && (body.contentID || body.contentId || body.videoID || body.videoId || body.id || body.postID || body.postId)) || '').slice(0, 128);
+  const parentId = String((body && (body.quoteID || body.quoteId || body.parentID || body.parentId || body.replyTo || body.fstID)) || '').slice(0, 128);
   const now = new Date().toISOString();
   const author = socialGetAuthor(uid);
   const item = {
@@ -982,8 +1106,8 @@ function socialRecordComment(uid, body) {
     portrait: author.portrait,
     content: text,
     quoteType: Number((body && body.quoteType) || 0),
-    quoteImg: String((body && body.quoteImg) || ''),
-    quoteTitle: String((body && body.quoteTitle) || ''),
+    quoteImg: String((body && body.quoteImg) || '').slice(0, 500),
+    quoteTitle: String((body && body.quoteTitle) || '').slice(0, 200),
     likeCount: 0,
     createdAt: now,
     updatedAt: now,
@@ -1005,12 +1129,12 @@ function socialLocalPostCreate(uid, rawBody) {
     try { const actor = JSON.parse(body.actor); if (actor && typeof actor === 'object') body = { ...actor, ...body }; } catch {}
   }
   const title = String(body.title || body.name || body.content || body.text || body.desc || '我的帖子').slice(0, 120);
-  const content = String(body.content || body.text || body.desc || body.description || body.summary || '');
-  const images = socialNormalizeList(body.images || body.imageList || body.picList || body.pics || body.coverList);
-  const sourceID = String(body.sourceID || body.sourceId || '');
-  const cover = String(body.cover || body.coverURL || body.coverUrl || body.coverThumb || images[0] || sourceID || '');
-  const tags = socialNormalizeTags(body.tags || body.tagNames || body.tagList || body.tagName);
-  const videoUrl = String(body.videoUrl || body.videoURL || body.sourceURL || body.url || '');
+  const content = String(body.content || body.text || body.desc || body.description || body.summary || '').slice(0, 2000);
+  const images = socialNormalizeList(body.images || body.imageList || body.picList || body.pics || body.coverList).slice(0, 9);
+  const sourceID = String(body.sourceID || body.sourceId || '').slice(0, 128);
+  const cover = String(body.cover || body.coverURL || body.coverUrl || body.coverThumb || images[0] || sourceID || '').slice(0, 1000);
+  const tags = socialNormalizeTags(body.tags || body.tagNames || body.tagList || body.tagName).slice(0, 10);
+  const videoUrl = String(body.videoUrl || body.videoURL || body.sourceURL || body.url || '').slice(0, 1000);
   const author = socialGetAuthor(uid, body.name);
   const now = new Date().toISOString();
   const post = {
@@ -1196,15 +1320,15 @@ async function getSegmentKey(keyType) {
   return key;
 }
 
-async function resolveSegmentPlan(videoId) {
+async function resolveSegmentPlan(videoId, uid = 0) {
   let plan = segmentPlanCache.get(videoId);
   if (plan && plan.expiresAt > Date.now() && Number.isInteger(plan.previewCount)) return plan;
-  const { raw, info } = await getVideoPlaylistData(videoId);
+  const { raw, info } = await getVideoPlaylistData(videoId, uid);
   plan = parseSegmentPlan(videoId, raw, info && info.freeTime);
   return plan;
 }
 
-async function getDecryptedSegment(videoId, index, preparedPlan) {
+async function getDecryptedSegment(videoId, index, preparedPlan, uid = 0) {
   const cacheKey = `${videoId}:${index}`;
   const cached = segmentBufferCache.get(cacheKey);
   if (cached) {
@@ -1214,7 +1338,7 @@ async function getDecryptedSegment(videoId, index, preparedPlan) {
   }
   let plan = preparedPlan || segmentPlanCache.get(videoId);
   if (!plan || plan.expiresAt <= Date.now() || !Number.isInteger(plan.previewCount)) {
-    const { raw, info } = await getVideoPlaylistData(videoId);
+    const { raw, info } = await getVideoPlaylistData(videoId, uid);
     plan = parseSegmentPlan(videoId, raw, info && info.freeTime);
   }
   if (!plan.urls[index]) throw new Error('segment index out of range');
@@ -1241,7 +1365,7 @@ async function getDecryptedSegment(videoId, index, preparedPlan) {
   return output;
 }
 
-async function getVideoPlaylistData(videoId) {
+async function getVideoPlaylistData(videoId, uid = 0) {
   const cached = playbackCache.get(videoId);
   if (cached && cached.expiresAt > Date.now()) return cached;
   const inflight = playbackInflight.get(videoId);
@@ -1254,7 +1378,8 @@ async function getVideoPlaylistData(videoId) {
       if ((!official || !official.sourceURL) && readOfficialToken()) {
         try {
           const content = mediaContentCache.get(videoId) || await officialApiJson(`/api/app/media_content/info?id=${encodeURIComponent(videoId)}`);
-          const stored = getUser(DEFAULT_UID).dramaUnlocks[videoId] || {};
+          const owner = uid && appState.users ? appState.users[String(uid)] : null;
+          const stored = (owner && owner.dramaUnlocks && owner.dramaUnlocks[videoId]) || {};
           const source = String((content && (content.videoUrl || content.previewVideoUrl)) || stored.videoUrl || stored.h265Url || '').trim();
           if (source) official = { sourceURL: source, freeTime: 0 };
           if (content && !mediaContentCache.has(videoId)) {
@@ -1285,9 +1410,9 @@ async function getVideoPlaylistData(videoId) {
   }
 }
 
-function prefetchPlaylist(videoId) {
+function prefetchPlaylist(videoId, uid = 0) {
   if (!videoId || videoId.startsWith('local-video')) return;
-  getVideoPlaylistData(videoId).catch(() => {});
+  getVideoPlaylistData(videoId, uid).catch(() => {});
 }
 
 function fetchVideoInfo(videoId) {
@@ -1298,6 +1423,13 @@ function fetchVideoInfo(videoId) {
   if (inflight) return inflight;
   const task = officialApiJson(`/api/app/vid/info?videoID=${encodeURIComponent(videoId)}&supportH265=true`)
     .then((video) => {
+      if (video && video.id && String(video.id) !== String(videoId)) {
+        throw new Error('official video id mismatch');
+      }
+      const hasOfficialMeta = video && (String(video.title || '').trim() || String(video.cover || '').trim() || String(video.coverThumb || '').trim() || Number(video.publisher && video.publisher.uid) > 0);
+      if (video && video.id && !hasOfficialMeta) {
+        throw new Error('official video not found');
+      }
       if (video && video.id) {
         videoInfoCache.set(videoId, { data: video, expiresAt: Date.now() + 5 * 60 * 1000 });
         if (videoInfoCache.size > 300) videoInfoCache.delete(videoInfoCache.keys().next().value);
@@ -1313,10 +1445,10 @@ function fetchVideoInfo(videoId) {
   return task;
 }
 
-function prefetchVideo(videoId) {
+function prefetchVideo(videoId, uid = 0) {
   fetchVideoInfo(videoId)
-    .then(() => prefetchPlaylist(videoId))
-    .catch(() => prefetchPlaylist(videoId));
+    .then(() => prefetchPlaylist(videoId, uid))
+    .catch(() => prefetchPlaylist(videoId, uid));
 }
 
 function base64url(value) {
@@ -1455,14 +1587,8 @@ function ensureGrowthState(uid) {
 }
 
 function ensureRedeemCodes() {
-  if (!appState.redeemCodes || typeof appState.redeemCodes !== 'object') {
-    appState.redeemCodes = {
-      HGDRAMA2026: { code: 'HGDRAMA2026', type: 'coins', amount: 1000, title: '1000金币兑换码', desc: '兑换1000金币' },
-      HGVIP2026: { code: 'HGVIP2026', type: 'vip', days: 1, title: '1天VIP体验卡', desc: '兑换1天VIP' },
-      HGDRAMA1: { code: 'HGDRAMA1', type: 'drama_card', days: 1, title: '1天短剧卡', desc: '兑换1天短剧卡' },
-      HGINTEGRAL2026: { code: 'HGINTEGRAL2026', type: 'integral', amount: 500, title: '500积分兑换码', desc: '兑换100积分' },
-    };
-    saveAppState();
+  if (!appState.redeemCodes || typeof appState.redeemCodes !== 'object' || Array.isArray(appState.redeemCodes)) {
+    appState.redeemCodes = {};
   }
   return appState.redeemCodes;
 }
@@ -1684,6 +1810,12 @@ function resolveDeviceLoginUid(body, request) {
   if (key) {
     const existing = Number(appState.deviceAccounts[key] || 0);
     if (existing && appState.users && appState.users[String(existing)]) return existing;
+  }
+  const clientIp = adminClientIp(request);
+  if (!checkDeviceRegisterRate(clientIp)) {
+    const error = new Error('device register rate limited');
+    error.code = 'REGISTER_RATE_LIMITED';
+    throw error;
   }
   let uid = Math.max(2000001, Number(appState.nextLocalUid || 0));
   while (appState.users && appState.users[String(uid)]) uid += 1;
@@ -2090,7 +2222,8 @@ function sendEncrypted(request, response, data) {
 }
 
 const ADMIN_USER = process.env.HG_ADMIN_USER || 'admin';
-const ADMIN_PASSWORD = process.env.HG_ADMIN_PASSWORD || 'HgAdmin@2026';
+const ADMIN_PASSWORD = String(process.env.HG_ADMIN_PASSWORD || '');
+if (!ADMIN_PASSWORD) console.warn('[security] HG_ADMIN_PASSWORD is not set; admin login disabled');
 const ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const adminSessions = new Map();
 const adminLoginAttempts = new Map();
@@ -2136,7 +2269,7 @@ function adminRecordAudit(action, target, detail, adminUser) {
 function adminPasswordMatches(input) {
   const a = Buffer.from(String(input || ''));
   const b = Buffer.from(String(ADMIN_PASSWORD || ''));
-  if (a.length !== b.length) return false;
+  if (!b.length || a.length !== b.length) return false;
   try { return crypto.timingSafeEqual(a, b); } catch { return false; }
 }
 
@@ -2189,6 +2322,7 @@ function adminUserSummary(u) {
     fruitCoin: Number(wallet.fruitCoin || 0),
     integral: Number(wallet.integral || 0),
     downloadCount: Number(wallet.downloadCount || 0),
+    downloadTodayCount: Number(wallet.downloadTodayCount || 0),
     downloadRemain: Number(wallet.downloadRemain || 0),
     presaleStatus: Number(presale.status || 0),
     invitedBy: u.invitedBy || '',
@@ -2515,7 +2649,7 @@ async function handleAdminApi(request, response, pathname, searchParams) {
       const deltaIntegral = Math.trunc(Number(payload.deltaIntegral || 0)) || 0;
       const deltaDownload = Math.trunc(Number(payload.deltaDownload || 0)) || 0;
       if (!deltaCoins && !deltaIntegral && !deltaDownload) { sendAdminJson(request, response, 400, { success: false, msg: '调整数值不能全为 0' }); return; }
-      if (Number(wallet.amount || 0) + deltaCoins < 0 || Number(wallet.integral || 0) + deltaIntegral < 0 || Number(wallet.downloadCount || 0) + deltaDownload < 0) {
+      if (Number(wallet.amount || 0) + deltaCoins < 0 || Number(wallet.integral || 0) + deltaIntegral < 0 || Number(wallet.downloadRemain || 0) + deltaDownload < 0) {
         sendAdminJson(request, response, 400, { success: false, msg: '调整后余额不能小于 0' }); return;
       }
       if (deltaCoins) {
@@ -2524,8 +2658,7 @@ async function handleAdminApi(request, response, pathname, searchParams) {
       }
       if (deltaIntegral) wallet.integral = Number(wallet.integral || 0) + deltaIntegral;
       if (deltaDownload) {
-        wallet.downloadCount = Number(wallet.downloadCount || 0) + deltaDownload;
-        if (wallet.downloadRemain !== undefined) wallet.downloadRemain = Math.max(0, Number(wallet.downloadRemain || 0) + deltaDownload);
+        wallet.downloadRemain = Number(wallet.downloadRemain || 0) + deltaDownload;
       }
       u.transactions = Array.isArray(u.transactions) ? u.transactions : [];
       u.transactions.unshift({ type: 'admin_adjust', title: '后台调整余额', coins: deltaCoins, integral: deltaIntegral, download: deltaDownload, at: now, operator: auth.user });
@@ -2909,6 +3042,11 @@ function createHttpServer() {
         request._authUid = authUid;
         request._origQueryUidRaw = originalUidRaw;
         searchParams.set('uid', String(authUid));
+        if (!checkActionRate(`app:${authUid}`, 600, 60 * 1000)) {
+          request.resume();
+          sendJson(request, response, 429, { code: 4290, msg: '请求过于频繁，请稍后再试', data: null });
+          return;
+        }
       }
     }
 
@@ -3010,8 +3148,9 @@ function createHttpServer() {
       const videoId = decodeURIComponent(segMatch[1]);
       const index = Number(segMatch[2]);
       const mode = searchParams.get('mode') || '';
+      const segUid = Number(searchParams.get('uid') || 0);
       const segStartedAt = Date.now();
-      resolveSegmentPlan(videoId)
+      resolveSegmentPlan(videoId, segUid)
         .then((plan) => {
           // Enforce the preview cap BEFORE fetching/decrypting any segment. Missing plan/count = deny.
           if (!plan || !Array.isArray(plan.urls) || !Number.isInteger(plan.previewCount) || plan.previewCount <= 0) {
@@ -3026,7 +3165,7 @@ function createHttpServer() {
             sendJson(request, response, 403, { code: 4030, msg: 'forbidden', data: null });
             return null;
           }
-          return getDecryptedSegment(videoId, index, plan);
+          return getDecryptedSegment(videoId, index, plan, segUid);
         })
         .then((data) => {
           if (!data) return;
@@ -3070,25 +3209,32 @@ function createHttpServer() {
     if (pathname === '/api/app/vid/info') {
       const videoID = searchParams.get('videoID');
       const uid = Number(searchParams.get('uid') || DEFAULT_UID);
-      if (videoID && socialLocalPost(videoID)) {
+      if (!videoID) {
+        sendJson(request, response, 400, { code: 4000, msg: '参数错误', data: null });
+        return;
+      }
+      if (socialLocalPost(videoID)) {
         sendJson(request, response, 200, encryptedResponse(socialLocalPostVideo(socialLocalPost(videoID), uid)));
         return;
       }
-      if (videoID && !videoID.startsWith('local-video') && readOfficialToken()) {
+      const localVideo = HOME_VIDEOS.find((item) => item && item.id === videoID);
+      if (localVideo) {
+        sendJson(request, response, 200, encryptedResponse(localVideo));
+        return;
+      }
+      if (!videoID.startsWith('local-video') && readOfficialToken()) {
         fetchVideoInfo(videoID)
           .then((video) => {
             if (!video || !video.id) throw new Error('official video missing');
             sendJson(request, response, 200, encryptedResponse(withLocalPlayback(video, uid)));
-            prefetchPlaylist(video.id);
+            prefetchPlaylist(video.id, uid);
           })
           .catch(() => {
-            const fallback = HOME_VIDEOS.find((item) => item.id === videoID) || HOME_VIDEOS[0];
-            sendJson(request, response, 200, encryptedResponse(fallback));
+            sendJson(request, response, 404, { code: 4040, msg: '视频不存在或加载失败', data: null });
           });
         return;
       }
-      const video = HOME_VIDEOS.find((item) => item.id === videoID) || HOME_VIDEOS[0];
-      sendJson(request, response, 200, encryptedResponse(video));
+      sendJson(request, response, 404, { code: 4040, msg: '视频不存在或加载失败', data: null });
       return;
     }
 
@@ -3105,13 +3251,11 @@ function createHttpServer() {
         sendJson(request, response, 403, { code: 4030, msg: 'forbidden', data: null });
         return;
       }
-      getVideoPlaylistData(videoId)
+      getVideoPlaylistData(videoId, uid)
         .then(({ raw, info }) => {
           const startedAt = playbackStartedAt;
           let mode = 'preview';
           if (isVideoUnlocked(uid, videoId)) {
-            mode = 'full';
-          } else if (spendCoinsForVideo(uid, videoId, info)) {
             mode = 'full';
           }
           const playlist = buildPlaylistForAccess(raw, info, videoId, uid, mode);
@@ -3361,7 +3505,7 @@ function createHttpServer() {
           .then((data) => {
             const videos = Array.isArray(data.videos) ? data.videos.filter((item) => item && item.id).map((item) => withLocalPlayback(item, pageUid)) : [];
             sendJson(request, response, 200, encryptedResponse({ videos, hasNext: Boolean(data.hasNext) }));
-            videos.slice(0, 2).forEach((item) => prefetchVideo(item.id));
+            videos.slice(0, 2).forEach((item) => prefetchVideo(item.id, pageUid));
           })
           .catch(() => {
             sendJson(request, response, 200, encryptedResponse({ videos: HOME_VIDEOS, hasNext: false }));
@@ -3786,6 +3930,10 @@ function createHttpServer() {
           sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, id: record.id, media: record, data: record }));
           return;
         }
+        if (!checkActionRate(`comment:${uid}`, 30, 60 * 1000)) {
+          sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: '操作过于频繁，请稍后再试' }));
+          return;
+        }
         const item = socialRecordComment(uid, body || {});
         if (!item) {
           sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: '评论内容不能为空' }));
@@ -3835,6 +3983,10 @@ function createHttpServer() {
         return;
       }
       socialReadBodyText(request).then((raw) => {
+        if (!checkActionRate(`post:${uid}`, 5, 60 * 1000)) {
+          sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: '操作过于频繁，请稍后再试' }));
+          return;
+        }
         let body;
         try { body = JSON.parse(raw || '{}'); } catch { body = socialParseMultipart(raw, request.headers['content-type']); }
         const post = socialLocalPostCreate(uid, body || {});
@@ -3929,9 +4081,13 @@ function createHttpServer() {
 
     if (pathname === '/api/app/vid/submit') {
       socialReadBodyText(request).then((raw) => {
+        const uid = Number(request._authUid || searchParams.get('uid') || DEFAULT_UID);
+        if (!checkActionRate(`post:${uid}`, 5, 60 * 1000)) {
+          sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: '操作过于频繁，请稍后再试' }));
+          return;
+        }
         let body;
         try { body = JSON.parse(raw || '{}'); } catch { body = socialParseMultipart(raw, request.headers['content-type']); }
-        const uid = Number(request._authUid || searchParams.get('uid') || DEFAULT_UID);
         const post = socialLocalPostCreate(uid, body || {});
         console.log('[vid-submit]', uid, post.id, post.title);
         sendJson(request, response, 200, encryptedResponse({ ...socialLocalPostVideo(post, uid), success: true, status: 1, id: post.id }));
@@ -4085,8 +4241,12 @@ function createHttpServer() {
           return;
         }
         const inviter = findInviteUserByCode(inviteCode);
-        const inviterUid = inviter ? Number(inviter.uid) : 0;
-        const normalized = inviter ? ensureMyInviteCode(inviter) : inviteCode;
+        if (!inviter) {
+          sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: '邀请码不存在或无效' }));
+          return;
+        }
+        const inviterUid = Number(inviter.uid);
+        const normalized = ensureMyInviteCode(inviter);
         user.invitedBy = normalized;
         user.inviterCode = normalized;
         user.inviteCode = normalized;
@@ -4120,15 +4280,21 @@ function createHttpServer() {
           return;
         }
         wallet.downloadRemain = Math.max(0, Number(wallet.downloadRemain || 0) - 1);
-        wallet.downloadCount = wallet.downloadRemain;
+        wallet.downloadCount = Math.max(0, Number(wallet.downloadCount || 0)) + 1;
+        wallet.downloadTodayCount = Math.max(0, Number(wallet.downloadTodayCount || 0)) + 1;
         const user = getUser(uid);
         if (!Array.isArray(user.downloadRecords)) user.downloadRecords = [];
         user.downloadRecords.unshift({ at: new Date().toISOString(), record: body && body.record || body || null });
         if (user.downloadRecords.length > 100) user.downloadRecords.length = 100;
         saveAppState();
         console.log('[download-use]', uid, 'ok', wallet.downloadRemain, JSON.stringify(body || {}).slice(0, 200));
-        sendJson(request, response, 200, encryptedResponse({ status: 1, msg: '成功', remainDownloadCount: wallet.downloadRemain, todayDownloadCount: wallet.downloadRemain, downloadCount: wallet.downloadRemain }));
-      }).catch(() => sendEncrypted(request, response, { status: 1, msg: '成功' }));
+        sendJson(request, response, 200, encryptedResponse({
+          success: true, status: 1, msg: '成功',
+          remainDownloadCount: wallet.downloadRemain,
+          todayDownloadCount: wallet.downloadTodayCount,
+          downloadCount: wallet.downloadCount,
+        }));
+      }).catch(() => sendJson(request, response, 200, encryptedResponse({ success: false, status: 400, msg: '下载失败，请稍后重试', remainDownloadCount: 0, todayDownloadCount: 0 })));
       return;
     }
 
@@ -4614,7 +4780,7 @@ function createHttpServer() {
             || (videoInfoCache.get(videoId) && videoInfoCache.get(videoId).data)
             || {};
           ok = spendCoinsForVideo(uid, videoId, cachedInfo);
-          if (ok) prefetchPlaylist(videoId);
+          if (ok) prefetchPlaylist(videoId, uid);
         }
         const user = getUser(uid);
         sendJson(request, response, 200, encryptedResponse({
@@ -4730,7 +4896,11 @@ function createHttpServer() {
         const tokenUid = resolveAppAuthUid(request, searchParams);
         loginBody.uid = tokenUid || resolveDeviceLoginUid(loginBody, request);
         sendJson(request, response, 200, encryptedResponse(buildLoginProfile(loginBody, request)));
-      }).catch(() => {
+      }).catch((error) => {
+        if (error && error.code === 'REGISTER_RATE_LIMITED') {
+          sendJson(request, response, 429, { code: 4290, msg: '注册过于频繁，请稍后再试', data: null });
+          return;
+        }
         sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null });
       });
       return;
@@ -4853,13 +5023,19 @@ function createHttpServer() {
     if (pathname === '/api/app/vid/play') {
       readJsonBody(request).then((body) => {
         const uid = Number((body && body.uid) || searchParams.get('uid') || DEFAULT_UID);
+        const rawId = body && typeof body === 'object' ? String(body.videoID || body.videoId || body.vid || body.id || '').trim() : '';
+        const videoId = findVideoId(body) || (/^[A-Za-z0-9_-]{1,64}$/.test(rawId) ? rawId : '');
+        if (!videoId) {
+          sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, isCan: false, msg: '参数错误' }));
+          return;
+        }
         const user = getUser(uid);
         if (!Array.isArray(user.playRecords)) user.playRecords = [];
-        user.playRecords.unshift({ at: new Date().toISOString(), body: body || {} });
+        user.playRecords.unshift({ at: new Date().toISOString(), videoId, body: body || {} });
         if (user.playRecords.length > 200) user.playRecords.length = 200;
         saveAppState();
         sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, isCan: true }));
-      }).catch(() => sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, isCan: true })));
+      }).catch(() => sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, isCan: false, msg: '参数错误' })));
       return;
     }
 
@@ -5121,9 +5297,33 @@ function createHttpServer() {
 
     if ((request.method === 'GET' || request.method === 'HEAD') && readOfficialToken() && pathname.startsWith('/api/app/')) {
       const query = request.url.includes('?') ? request.url.slice(request.url.indexOf('?')) : '';
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      const cacheable = /^\/api\/app\/(?:vid|media|home|homePage|search|videoType|rank|index|movie)\//.test(pathname)
+        && !pathname.startsWith('/api/app/vid/m3u8/');
+      let cacheKey = '';
+      if (cacheable) {
+        const cacheParams = new URLSearchParams(query.startsWith('?') ? query.slice(1) : query);
+        cacheParams.delete('uid');
+        cacheKey = `${pathname}${cacheParams.toString() ? `?${cacheParams.toString()}` : ''}`;
+        const hit = proxyGetCache.get(cacheKey);
+        if (hit && hit.expiresAt > Date.now()) {
+          try {
+            const data = JSON.parse(hit.json);
+            rewriteContentVideos(data, uid);
+            socialRewritePayload(data, uid);
+            sendJson(request, response, 200, encryptedResponse(data));
+            return;
+          } catch {}
+        }
+      }
       officialApiJson(`${pathname}${query}`)
         .then((data) => {
-          const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+          if (cacheable && data && typeof data === 'object') {
+            try {
+              proxyGetCache.set(cacheKey, { json: JSON.stringify(data), expiresAt: Date.now() + 10 * 1000 });
+              if (proxyGetCache.size > 200) proxyGetCache.delete(proxyGetCache.keys().next().value);
+            } catch {}
+          }
           rewriteContentVideos(data, uid);
           socialRewritePayload(data, uid);
           sendJson(request, response, 200, encryptedResponse(data));
@@ -5157,6 +5357,18 @@ if (require.main === module) {
     process.stderr.write(`hg-drama-api server error: ${error.code || error.name}\n`);
     process.exitCode = 1;
   });
+  let shuttingDown = false;
+  const shutdown = (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    if (appStateSaveTimer) { clearTimeout(appStateSaveTimer); appStateSaveTimer = null; }
+    if (appStateSaveRetryTimer) { clearTimeout(appStateSaveRetryTimer); appStateSaveRetryTimer = null; }
+    flushAppStateSync();
+    try { server.close(); } catch {}
+    process.exit(0);
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 module.exports = { createHttpServer, encryptHashData, deriveKeyIv, buildLoginProfile };
