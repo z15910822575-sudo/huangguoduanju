@@ -493,7 +493,7 @@ function buildBillEntry(t, index) {
 
 function isVideoUnlocked(uid, videoId) {
   if (isPresaleOpened(uid) || isVipActive(uid)) return true;
-  return Boolean(getUser(uid).unlocks[videoId]);
+  return Boolean(getUser(uid).unlocks[videoId] || getUser(uid).dramaUnlocks[videoId]);
 }
 
 function spendCoinsForVideo(uid, videoId, info = {}) {
@@ -569,19 +569,20 @@ function applyDramaContentEntitlement(item, uid) {
   if (typeof item.canPlay !== 'boolean' || typeof item.hasBuy !== 'boolean' || !item.mediaId || !item.id) return item;
   const cardActive = isDramaCardActive(uid);
   const unlocked = isDramaContentUnlocked(uid, item.id);
-  if (cardActive) item.hasDramaCard = true;
-  if (!unlocked) return item;
-  item.hasBuy = true;
-  item.canPlay = true;
-  if (!item.videoUrl) {
-    const stored = getUser(uid).dramaUnlocks[item.id] || {};
-    item.videoUrl = item.previewVideoUrl || stored.videoUrl || '';
+  const stored = (unlocked && getUser(uid).dramaUnlocks[item.id]) || {};
+  const source = String(item.videoUrl || item.previewVideoUrl || stored.videoUrl || stored.h265Url || '').trim();
+  if (unlocked && source) {
+    if (cardActive) item.hasDramaCard = true;
+    item.hasBuy = true;
+    item.canPlay = true;
+    const localUrl = localPlaybackUrl(item.id, uid);
+    item.videoUrl = localUrl;
+    if (item.h265Url || item.previewH265Url || stored.h265Url) item.h265Url = localUrl;
+    if (item.previewVideoUrl) item.previewVideoUrl = localUrl;
+    if (item.paywall) item.paywall = null;
+    return item;
   }
-  if (!item.h265Url) {
-    const stored = getUser(uid).dramaUnlocks[item.id] || {};
-    item.h265Url = item.previewH265Url || stored.h265Url || '';
-  }
-  if (item.paywall) item.paywall = null;
+  if (!unlocked && item.previewVideoUrl) item.previewVideoUrl = localPlaybackUrl(item.id, uid);
   return item;
 }
 
@@ -5223,7 +5224,7 @@ function createHttpServer() {
         .then((data) => {
           if (pathname === '/api/app/media_content/info' && data && typeof data === 'object') {
             const contentId = String(searchParams.get('id') || data.id || '');
-            if (contentId && !mediaContentCache.has(contentId)) mediaContentCache.set(contentId, data);
+            if (contentId && !mediaContentCache.has(contentId)) mediaContentCache.set(contentId, JSON.parse(JSON.stringify(data)));
           }
           rewriteDramaPayload(data, uid);
           socialRewritePayload(data, uid);

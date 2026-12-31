@@ -243,3 +243,10 @@ systemd 单元使用临时用户并仅绑定回环地址。TLS 由现有 Caddy �
 - 问题定位：日志中 `GET /api/app/vid/m3u8/v/681b689505828daa49ed4d8c.m3u8` 返回 502；官方上游 `vid/info` 返回的片源地址经 `h5/m3u8` 拉取时固定返回 `400 {"data":"","msg":"文件系统异常"}`（两个官方 CDN 均相同），属于该视频上游源文件缺失，不是本地代理鉴权或转码问题。
 - 修复：新增片源失效黑名单 `badPlaybackVideos`，官方 `h5/m3u8` 返回 400/404/410 时自动记录该视频 ID（24 小时，最多 500 条），列表接口改写 `rewriteContentVideos` 时自动从 `list` 数组和 `vInfos` 数字键集合中过滤掉失效视频，避免客户端反复加载同一坏片；当前已确认失效的 `681b689505828daa49ed4d8c` 预置 7 天过滤，到期会自动重试，上游恢复后可重新展示。其他视频详情与播放接口不受影响，也不做错片替换。
 - 验证：`node --check server.js` 通过；本地临时实例验证 `/api/app/recommend/vid/list` 连续 8 次均返回 200、20 条且播放地址改写为本地 m3u8，未再出现失效视频 ID；`/api/app/media/drama/home?moduleId=6a9bf75234f94ed003a8fc63` 仍返回 `enabled:true`、20 条；线上部署后推荐列表、AI 短剧模块与直播接口均正常，`hg-drama-api` 为 `active`。
+
+
+## 2026-12-31 修复短剧剧集播放地址未改写导致视频资源加载失败
+
+- 问题定位：客户端播放短剧剧集时直接使用 `media_content/info`、`media_content/list` 返回的 `videoUrl/previewVideoUrl`。此前这两个字段仍是官方相对路径（如 `JHA-4002/tk1/...m3u8`），客户端会请求 `/api/app/vid/h5/m3u8/<source>` 与 `/api/app/vid/sec`，密钥请求缺少本地播放票据返回 403，表现为「视频资源加载失败」；同时本地 VIP 对收费且关闭试看的剧集强制改为 `canPlay=true/hasBuy=true`，但官方不返回任何 `videoUrl`，客户端会请求空的 `/api/app/vid/h5/m3u8/` 返回 404。
+- 修复：`applyDramaContentEntitlement` 仅在存在可用片源（`videoUrl/previewVideoUrl` 或本地已存 `dramaUnlocks` 片源）时才标记可播，并将可播剧集的 `videoUrl/h265Url/previewVideoUrl` 改写为本地播放地址 `/api/app/vid/m3u8/v/<contentId>.m3u8?uid=...&pt=...`；无片源的关闭试看收费集保持未解锁/付费墙状态，不再伪解锁后触发空地址请求。未解锁但有试看的剧集仅改写 `previewVideoUrl` 为本地地址。`media_content/info` 写入 `mediaContentCache` 时改为深拷贝，避免改写后的本地播放地址污染缓存导致 m3u8 递归拉取。`isVideoUnlocked` 增加本地 `dramaUnlocks` 判定，保证单独购买短剧单集的用户走完整播放模式。
+- 验证：`node --check server.js` 通过；本地临时实例验证 VIP 与普通账号打开免费集 `6aba71eb7023c0eca8f3965f` 返回本地 m3u8 地址，m3u8 108 个分片、密钥返回 200/16 字节、首个分片返回 200/268288 字节；关闭试看收费集 `6aba71eb7023c0eca8f39660` 返回 `canPlay:false`、`videoUrl:""`、保留 paywall，不再出现空地址播放；开启试看的收费集可正常返回本地 m3u8；`media_content/list` 列表内容同步改写。线上部署后复测免费集播放链路正常、`hg-drama-api` 为 `active`。
