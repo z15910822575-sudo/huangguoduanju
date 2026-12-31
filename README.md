@@ -276,3 +276,9 @@ systemd 单元使用临时用户并仅绑定回环地址。TLS 由现有 Caddy �
 - 问题：手机端给评论点赞后，该评论 ID 被写入用户视频喜欢表 `likes`，打开「我的喜欢」会把评论 ID 当视频解析，显示「已保存内容」占位卡片。
 - 修复：评论点赞改存独立字段 `user.commentLikes`，`comment/info`、`comment/list` 的 `isLike/likeCount` 兼容读取旧记录；`thumbsUp/thumbsDown` 通过评论 ID 特征（`c+数字` 或已存在本地评论）区分评论与视频/帖子，不再混写；`/api/app/mine/like` 自动把历史误存的评论 ID 从 `likes` 迁移到 `commentLikes` 并清理视频喜欢列表。
 - 验证：真机复测评论点赞数 0→1 正常，「我的喜欢」不再出现「已保存内容」占位而显示正常空状态；部署后服务 `hg-drama-api` 为 `active`。
+
+## 2026-12-31 修复 lsjsec 密钥类型视频分片解密失败
+
+- 问题定位：逐条探测 155 个首页/金币/视频模块视频，发现 `69cf4345ca8277854360cc61` 的 m3u8 正常返回但首个分片请求返回 502，服务端日志为 `[seg] ... ERR ... bad decrypt`。官方播放列表使用 `#EXT-X-KEY:URI="/api/app/vid/lsjsec"`，而 `keyTypeFromPlaylist`、`parseSegmentPlan` 仅识别 `m3u8sec` 与 `sec`，把 `lsjsec` 当作 `sec` 密钥解密导致失败。
+- 修复：补充 `lsjsec` 密钥类型识别（`keyTypeFromPlaylist` 与 `parseSegmentPlan`），分片解密及本地播放票据密钥接口统一使用官方 `lsjsec` 密钥；原有 `sec` / `m3u8sec` 逻辑不变。
+- 验证：`node --check server.js` 通过；重启部署后复测 `69cf4345ca8277854360cc61` 的 m3u8、密钥、分片均 200，使用返回密钥按 IV=0 解密后首字节为 `0x47`（有效 TS）；同时回归 `69e982bff3399ec50220e4e9`（sec）与 `6a705a76713e74c6c571aba1`（m3u8sec）播放链路均正常；155 个视频中仅该视频受 lsjsec 影响，修复后全部通过 m3u8 + 密钥 + 首分片验证。

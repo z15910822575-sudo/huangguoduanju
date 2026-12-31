@@ -1286,14 +1286,16 @@ function verifyPlaybackTicket(searchParams) {
 
 function keyTypeFromPlaylist(text) {
   const originalKeyLine = text.split(/\r?\n/).find((line) => line.startsWith('#EXT-X-KEY:')) || '';
-  return originalKeyLine.includes('/m3u8sec') ? 'm3u8sec' : 'sec';
+  if (originalKeyLine.includes('/m3u8sec')) return 'm3u8sec';
+  if (originalKeyLine.includes('/lsjsec')) return 'lsjsec';
+  return 'sec';
 }
 
 
 function parseSegmentPlan(videoId, text, freeTime) {
   const lines = text.split(/\r?\n/);
   const originalKeyLine = lines.find((line) => line.startsWith('#EXT-X-KEY:')) || '';
-  const keyType = originalKeyLine.includes('/m3u8sec') ? 'm3u8sec' : 'sec';
+  const keyType = originalKeyLine.includes('/m3u8sec') ? 'm3u8sec' : (originalKeyLine.includes('/lsjsec') ? 'lsjsec' : 'sec');
   const ivMatch = originalKeyLine.match(/IV=0x([0-9a-fA-F]+)/);
   const explicitIv = ivMatch ? Buffer.from(ivMatch[1].padStart(32, '0').slice(-32), 'hex') : null;
   const seqMatch = text.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/);
