@@ -269,3 +269,10 @@ systemd 单元使用临时用户并仅绑定回环地址。TLS 由现有 Caddy �
 - 任务中心：`/api/app/task/do` 支持无需服务端校验的客户端任务（红包雨、每日广告点击+5积分、下载APP+10积分），`/api/app/task/receive` 对这三类任务也允许直接领取，仍按每日一次（下载APP仅一次）防重复；其余评论、发帖、邀请、VIP、充值、绑定手机等任务继续要求真实服务端行为完成。修复红包雨 `startAt/endAt` 原来固定 `02:00~02:01` 导致全天多数时间不可见/不可用的窗口，改为当日 `00:00:00~23:59:59`；一次性「金币充值+30积分」仅统计已支付充值订单，不再被未支付订单误触发完成。
 - 已购短剧：`spendCoinsForDrama` 解锁单集时同步写入用户 `mediaBuys`（包含 `mediaId`、`contentId`、标题、封面、播放时长、集数等），`/api/app/media/my_buy` 不再始终返回空列表。
 - 验证：`node --check server.js` 通过；隔离实例验证评论点赞/取消后 `isLike` 与 `likeCount` 正确变化，收藏列表可返回真实标题封面，广告任务 `task/do`→`task/receive` 成功加 5 积分且重复领取被拒，邀请任务仍拒绝客户端伪造完成，模拟充值到账后购买短剧单集成功扣币且 `media/my_buy` 返回对应记录。线上部署后任务窗口、短剧首页、金币视频列表与健康检查正常，`hg-drama-api` 为 `active`。
+
+
+## 2026-12-31 修复评论点赞混入“我的喜欢”列表
+
+- 问题：手机端给评论点赞后，该评论 ID 被写入用户视频喜欢表 `likes`，打开「我的喜欢」会把评论 ID 当视频解析，显示「已保存内容」占位卡片。
+- 修复：评论点赞改存独立字段 `user.commentLikes`，`comment/info`、`comment/list` 的 `isLike/likeCount` 兼容读取旧记录；`thumbsUp/thumbsDown` 通过评论 ID 特征（`c+数字` 或已存在本地评论）区分评论与视频/帖子，不再混写；`/api/app/mine/like` 自动把历史误存的评论 ID 从 `likes` 迁移到 `commentLikes` 并清理视频喜欢列表。
+- 验证：真机复测评论点赞数 0→1 正常，「我的喜欢」不再出现「已保存内容」占位而显示正常空状态；部署后服务 `hg-drama-api` 为 `active`。

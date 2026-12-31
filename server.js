@@ -1094,9 +1094,15 @@ function rewriteContentVideos(value, uid = DEFAULT_UID, depth = 0) {
   return value;
 }
 
+function isCommentLikeId(id) {
+  const s = String(id || '');
+  if (/^c\d{10,}$/.test(s)) return true;
+  return (appState.socialComments || []).some((c) => c && String(c.id) === s);
+}
+
 function socialCommentView(item, viewerUid = DEFAULT_UID) {
   const viewer = socialUser(viewerUid);
-  const liked = Boolean(viewer.likes[item.id]);
+  const liked = Boolean((viewer.commentLikes && viewer.commentLikes[item.id]) || (viewer.likes && viewer.likes[item.id] && isCommentLikeId(item.id)));
   const replies = (appState.socialComments || []).filter((c) => c && String(c.parentId || '') === String(item.id));
   return {
     id: item.id,
@@ -4096,9 +4102,16 @@ function createHttpServer() {
           if (fallbackId) ids.push(fallbackId);
         }
         const on = pathname === '/api/app/thumbsUp';
+        if (!user.commentLikes || typeof user.commentLikes !== 'object' || Array.isArray(user.commentLikes)) user.commentLikes = {};
         for (const id of ids) {
-          if (on) user.likes[id] = new Date().toISOString();
-          else delete user.likes[id];
+          if (isCommentLikeId(id)) {
+            if (user.likes && user.likes[id] !== undefined) delete user.likes[id];
+            if (on) user.commentLikes[id] = new Date().toISOString();
+            else delete user.commentLikes[id];
+          } else {
+            if (on) user.likes[id] = new Date().toISOString();
+            else delete user.likes[id];
+          }
         }
         if (ids.length) saveAppState();
         sendJson(request, response, 200, encryptedResponse({ success: true, status: on ? 1 : 0, isLike: on, hasLiked: on, ids }));
@@ -4109,6 +4122,21 @@ function createHttpServer() {
     if (pathname === '/api/app/mine/collect/infoList' || pathname === '/api/app/mine/like') {
       const uid = Number(searchParams.get('uid') || DEFAULT_UID);
       const user = socialUser(uid);
+      if (pathname === '/api/app/mine/like') {
+        if (!user.commentLikes || typeof user.commentLikes !== 'object' || Array.isArray(user.commentLikes)) user.commentLikes = {};
+        let migrated = false;
+        for (const id of Object.keys(user.likes || {})) {
+          if (isCommentLikeId(id)) {
+            if (user.commentLikes[id] === undefined) user.commentLikes[id] = user.likes[id];
+            delete user.likes[id];
+            migrated = true;
+          }
+        }
+        if (migrated) {
+          console.log('[like-migrate-comment]', uid, Object.keys(user.commentLikes).length);
+          saveAppState();
+        }
+      }
       const source = pathname === '/api/app/mine/collect/infoList' ? user.collects : user.likes;
       const ids = Object.keys(source || {}).slice(0, 200);
       Promise.all(ids.map((id) => socialResolveVideoForList(id, uid))).then((items) => {
