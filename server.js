@@ -2974,6 +2974,31 @@ function createHttpServer() {
       }
     }
 
+    if (pathname.startsWith('/share/')) {
+      const shareId = decodeURIComponent(pathname.slice('/share/'.length)).trim();
+      let record = null;
+      for (const u of Object.values(appState.users || {})) {
+        if (!u || !Array.isArray(u.shareRecords)) continue;
+        const found = u.shareRecords.find((r) => r && String(r.id) === shareId);
+        if (found) { record = found; break; }
+      }
+      const esc = (v) => String(v || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+      const title = record && record.title ? esc(record.title) : '黄果短剧分享';
+      const bodyText = record ? '打开黄果短剧 App 查看完整内容' : '分享内容已失效或不存在';
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      response.end(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title></head><body style="margin:0;padding:40px 24px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif;text-align:center;color:#222"><h2>${title}</h2><p style="color:#666">${bodyText}</p></body></html>`);
+      return;
+    }
+
+    if (pathname.startsWith('/mine/certificate/')) {
+      const certCode = decodeURIComponent(pathname.slice('/mine/certificate/'.length)).trim();
+      const valid = /^CERT\d+$/.test(certCode);
+      const esc = (v) => String(v || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+      response.end(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>证书验证</title></head><body style="margin:0;padding:40px 24px;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif;text-align:center;color:#222"><h2>${valid ? '证书信息' : '无效证书'}</h2><p style="color:#666">${valid ? '证书编号：' + esc(certCode) : '未找到对应证书信息'}</p></body></html>`);
+      return;
+    }
+
     if (pathname.startsWith('/media/uploads/')) {
       const fileName = pathname.slice('/media/uploads/'.length);
       if (/^[A-Za-z0-9_-]+\.(jpg|jpeg|png|webp|gif|mp4|bin)$/i.test(fileName)) {
@@ -3478,7 +3503,7 @@ function createHttpServer() {
         officialApiJson('/api/app/video_gold_coin/list?' + forwardParams.toString())
           .then((data) => {
             if (!data || typeof data !== 'object' || Array.isArray(data) || !Array.isArray(data.list)) throw new Error('empty list');
-            const list = data.list.map((item) => {
+            const list = data.list.filter((item) => !(item && item.vidId && isBadPlaybackVideo(String(item.vidId)))).map((item) => {
               if (!item || typeof item !== 'object') return item;
               const vidId = String(item.vidId || '');
               if (!vidId) return item;
@@ -3548,13 +3573,18 @@ function createHttpServer() {
         const pageUid = Number(searchParams.get('uid') || DEFAULT_UID);
         const pageSize = Math.min(100, Math.max(1, parseInt(searchParams.get('pageSize') || '30', 10) || 30));
         const pageNumber = Math.max(1, parseInt(searchParams.get('pageNumber') || '1', 10) || 1);
-        if (!searchParams.has('pageSize')) searchParams.set('pageSize', String(pageSize));
-        if (!searchParams.has('pageNumber')) searchParams.set('pageNumber', String(pageNumber));
-        const query = searchParams.toString();
+        const forwardParams = new URLSearchParams(searchParams);
+        forwardParams.delete('uid');
+        forwardParams.set('pageSize', String(pageSize));
+        forwardParams.set('pageNumber', String(pageNumber));
+        const query = forwardParams.toString();
         officialApiJson(`/api/app/vid/home/new/list${query ? `?${query}` : ''}`)
           .then((data) => {
-            const videos = Array.isArray(data.videos) ? data.videos.filter((item) => item && item.id).map((item) => withLocalPlayback(item, pageUid)) : [];
-            sendJson(request, response, 200, encryptedResponse({ videos, hasNext: Boolean(data.hasNext) }));
+            const videos = Array.isArray(data.videos) ? data.videos.filter((item) => item && item.id && !isBadPlaybackVideo(String(item.id))) : [];
+            const payload = { ...(data && typeof data === 'object' && !Array.isArray(data) ? data : {}), videos, hasNext: Boolean(data && data.hasNext) };
+            rewriteContentVideos(payload, pageUid);
+            socialRewritePayload(payload, pageUid);
+            sendJson(request, response, 200, encryptedResponse(payload));
             videos.slice(0, 2).forEach((item) => prefetchVideo(item.id, pageUid));
           })
           .catch(() => {
@@ -3618,6 +3648,11 @@ function createHttpServer() {
     }
 
     if (pathname === '/api/app/checkin/claim_vip') {
+      if (request.method === 'GET' || request.method === 'HEAD') {
+        request.resume();
+        sendEncrypted(request, response, {});
+        return;
+      }
       readJsonBody(request).then((body) => {
         const uid = Number((body && body.uid) || searchParams.get('uid') || DEFAULT_UID);
         const user = ensureGrowthState(uid);
@@ -4361,7 +4396,11 @@ function createHttpServer() {
         }
         const stored = (contentId && getUser(uid).dramaUnlocks[contentId]) || {};
         const source = String(stored.videoUrl || stored.h265Url || (info && (info.videoUrl || info.previewVideoUrl)) || '').trim();
-        if (contentId && source) {
+        if (!source) {
+          sendJson(request, response, 200, encryptedResponse({ status: 400, msg: '当前剧集暂无可下载片源' }));
+          return;
+        }
+        if (contentId) {
           playbackInfoCache.set(contentId, { sourceURL: source, freeTime: 0 });
           if (playbackInfoCache.size > 300) playbackInfoCache.delete(playbackInfoCache.keys().next().value);
         }
@@ -5218,6 +5257,10 @@ function createHttpServer() {
     if ((request.method === 'GET' || request.method === 'HEAD') && pathname.startsWith('/api/app/media') && readOfficialToken()) {
       const forwardParams = new URLSearchParams(searchParams);
       forwardParams.delete('uid');
+      if (pathname === '/api/app/media/drama/topic/works') {
+        if (!forwardParams.get('pageNumber')) forwardParams.set('pageNumber', '1');
+        if (!forwardParams.get('pageSize')) forwardParams.set('pageSize', '20');
+      }
       const query = forwardParams.toString() ? `?${forwardParams.toString()}` : '';
       const uid = Number(searchParams.get('uid') || DEFAULT_UID);
       officialApiJson(`${pathname}${query}`)
@@ -5345,15 +5388,19 @@ function createHttpServer() {
     }
 
     if ((request.method === 'GET' || request.method === 'HEAD') && readOfficialToken() && pathname.startsWith('/api/app/')) {
-      const query = request.url.includes('?') ? request.url.slice(request.url.indexOf('?')) : '';
+      const forwardParams = new URLSearchParams(searchParams);
+      forwardParams.delete('uid');
+      if (/^\/api\/app\/vid\/module\//.test(pathname)) {
+        if (!forwardParams.get('pageNumber')) forwardParams.set('pageNumber', '1');
+        if (!forwardParams.get('pageSize')) forwardParams.set('pageSize', '20');
+      }
+      const forwardQuery = forwardParams.toString() ? `?${forwardParams.toString()}` : '';
       const uid = Number(searchParams.get('uid') || DEFAULT_UID);
       const cacheable = /^\/api\/app\/(?:vid|media|home|homePage|search|videoType|rank|index|movie)\//.test(pathname)
         && !pathname.startsWith('/api/app/vid/m3u8/');
       let cacheKey = '';
       if (cacheable) {
-        const cacheParams = new URLSearchParams(query.startsWith('?') ? query.slice(1) : query);
-        cacheParams.delete('uid');
-        cacheKey = `${pathname}${cacheParams.toString() ? `?${cacheParams.toString()}` : ''}`;
+        cacheKey = `${pathname}${forwardQuery}`;
         const hit = proxyGetCache.get(cacheKey);
         if (hit && hit.expiresAt > Date.now()) {
           try {
@@ -5365,7 +5412,7 @@ function createHttpServer() {
           } catch {}
         }
       }
-      officialApiJson(`${pathname}${query}`)
+      officialApiJson(`${pathname}${forwardQuery}`)
         .then((data) => {
           if (cacheable && data && typeof data === 'object') {
             try {

@@ -250,3 +250,13 @@ systemd 单元使用临时用户并仅绑定回环地址。TLS 由现有 Caddy �
 - 问题定位：客户端播放短剧剧集时直接使用 `media_content/info`、`media_content/list` 返回的 `videoUrl/previewVideoUrl`。此前这两个字段仍是官方相对路径（如 `JHA-4002/tk1/...m3u8`），客户端会请求 `/api/app/vid/h5/m3u8/<source>` 与 `/api/app/vid/sec`，密钥请求缺少本地播放票据返回 403，表现为「视频资源加载失败」；同时本地 VIP 对收费且关闭试看的剧集强制改为 `canPlay=true/hasBuy=true`，但官方不返回任何 `videoUrl`，客户端会请求空的 `/api/app/vid/h5/m3u8/` 返回 404。
 - 修复：`applyDramaContentEntitlement` 仅在存在可用片源（`videoUrl/previewVideoUrl` 或本地已存 `dramaUnlocks` 片源）时才标记可播，并将可播剧集的 `videoUrl/h265Url/previewVideoUrl` 改写为本地播放地址 `/api/app/vid/m3u8/v/<contentId>.m3u8?uid=...&pt=...`；无片源的关闭试看收费集保持未解锁/付费墙状态，不再伪解锁后触发空地址请求。未解锁但有试看的剧集仅改写 `previewVideoUrl` 为本地地址。`media_content/info` 写入 `mediaContentCache` 时改为深拷贝，避免改写后的本地播放地址污染缓存导致 m3u8 递归拉取。`isVideoUnlocked` 增加本地 `dramaUnlocks` 判定，保证单独购买短剧单集的用户走完整播放模式。
 - 验证：`node --check server.js` 通过；本地临时实例验证 VIP 与普通账号打开免费集 `6aba71eb7023c0eca8f3965f` 返回本地 m3u8 地址，m3u8 108 个分片、密钥返回 200/16 字节、首个分片返回 200/268288 字节；关闭试看收费集 `6aba71eb7023c0eca8f39660` 返回 `canPlay:false`、`videoUrl:""`、保留 paywall，不再出现空地址播放；开启试看的收费集可正常返回本地 m3u8；`media_content/list` 列表内容同步改写。线上部署后复测免费集播放链路正常、`hg-drama-api` 为 `active`。
+
+
+## 2026-12-31 修复首页/视频模块/下载/分享/证书/签到等模块遗留问题
+
+- 首页最新视频 `/api/app/vid/home/new/list`：转发上游前移除 `uid` 并补齐分页参数，结果统一走 `rewriteContentVideos` 改写本地播放地址、过滤 `badPlaybackVideos` 失效片源，修复首页仍可能展示坏片或未改写地址的问题；`video_gold_coin/list` 同步过滤失效 `vidId`。
+- 视频模块 `/api/app/vid/module/<moduleId>`：客户端未带 `pageNumber/pageSize` 时上游返回 `[{},{}]` 空占位，服务端默认补 `pageNumber=1&pageSize=20` 后再转发，模块列表正常返回 `allVideoInfo` 并完成本地播放地址改写。短剧专题 `/api/app/media/drama/topic/works` 同样补齐默认分页。
+- 短剧下载授权 `/api/app/media/drama/download/authorize`：增加实际片源校验，关闭试看且无源剧集返回 `status:400`「当前剧集暂无可下载片源」，不再返回必然 502 的下载地址。
+- 分享与证书落地页：`/share/output` 生成的分享链接、`/mine/certificate/qr` 生成的证书验证链接此前均 404，新增 `/share/<id>` 与 `/mine/certificate/<code>` 轻量 HTML 页面并做 HTML 转义。
+- 签到补领 `/api/app/checkin/claim_vip`：GET/HEAD 仅返回空对象，不再通过读请求触发补领奖励，保留 POST 正常补领。
+- 验证：`node --check` 通过；隔离实例验证首页 10 条视频均为本地 m3u8 地址且无坏片，视频模块无参请求返回 20 条 `allVideoInfo`，EP1 下载授权成功 / EP2 返回无片源提示，分享页与证书页返回 200 text/html，GET 补领不修改 `vipClaimDate`。线上部署后复测视频模块、分享/证书页与下载授权正常，`hg-drama-api` 为 `active`。
