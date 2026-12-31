@@ -1,46 +1,71 @@
-# 黄果短剧独立 API（本地启动与占位播放）
+# 黄果短剧独立 API
 
-本服务与 stzb-mock 游戏 TCP 协议隔离，HTTP 上游仅监听 127.0.0.1:48765，由 Caddy 在 https://38.76.211.134 反向代理。实现使用 Node.js 内置 HTTP 模块，不新增运行时依赖。
+本服务与 stzb-mock 游戏 TCP 协议隔离，HTTP 上游仅监听 `127.0.0.1:48765`，由 Caddy 在 `https://38.76.211.134` 反向代理。实现使用 Node.js 内置 HTTP 模块，不新增运行时依赖。
 
-## 已实现
+## 最近更新
 
-| 请求 | 用途 | 响应 |
+### 2026-12-31：支付类型与下载能力
+
+- 支付响应补齐客户端分流字段：`/api/app/mine/recharge`、`/api/app/mine/topay`、`/api/app/product/buy` 的在线支付分支返回 `mode: "url"` 与 `payType: "online_pay"`，客户端跳转本地模拟支付页，不再提示“没有找到支付类型的SDK”。
+- 模拟支付页 `/pay/mock/<orderId>` 按订单类型区分提示：VIP 开通、预售卡更新、金币充值分别展示对应文案。
+- 下载次数接口 `/api/app/mine/download/use` 由占位改为真实实现：VIP 每日额度 99999，扣减并记录下载记录，非 VIP 返回 `status: 400`。
+- 钱包接口 `/api/app/mine/wallet` 按自然日同步下载额度，返回 `downloadCount`、`downloadRemain`、`downloadDay`、`downloadVip`；VIP 激活后自动补足额度。
+- 新增短剧下载授权接口 `/api/app/media/drama/download/authorize`：校验会员/短剧卡/预售/单剧解锁权益，返回带本地 m3u8 地址的视频模型，支持内容 ID 与媒体 ID 两种参数。
+- 视频列表与详情响应新增 `downloadUrl`、`h265DownloadUrl`、`m3u8`、`m3u8Url`，统一指向本地 `/api/app/vid/m3u8/v/<id>.m3u8`，并强制 `downloadAllow: 1`。
+- 播放列表获取增加短剧内容 ID 兜底：通过 `/api/app/media_content/info` 解析 `videoUrl` / `previewVideoUrl` 后生成代理播放列表。
+
+## 已实现接口
+
+| 请求 | 用途 | 说明 |
 | --- | --- | --- |
-| GET /healthz | 服务健康检查 | 服务状态 |
-| GET /ping/domain | 启动时域名配置 | 200 成功，hash:false，空配置列表 |
-| GET /ping/domain/refresh | 刷新域名配置 | 同上 |
-| GET /api/app/ping/check | 应用连通性检查 | 200 成功，hash:true，AES-256-CBC 加密 `{"response":"pong"}` |
-| POST /api/app/mine/login | 设备登录 | 200 成功，hash:true，返回本地测试用户资料（uid=1000001） |
-| GET /api/app/ping/domain | 应用域名与远程配置 | 200 成功，hash:true，保留官方 IMAGE/VID CDN 源（zzxcvb.kuqawj.cn、mkkhsja.kuqawj.cn、j7u7g.com、sgdhsja.kuqawj.cn），其余为本地安全空配置 |
-| GET /api/app/ping/domain/refresh | 刷新应用配置 | 同上 |
-| GET /api/app/modules/list/v2 | 首页/频道模块 | 200 成功，hash:true，空模块列表 |
-| GET /api/app/vid/user/count | 用户观看计数 | 200 成功，hash:true，本地占位数据 |
-| GET /api/app/video_gold_coin/list | 金币视频列表 | 200 成功，hash:true，空列表 |
-| GET /api/app/mine/info | 个人资料 | 200，hash:true，返回本地用户资料（与登录用户一致） |
-| GET /api/app/mine/wallet | 我的钱包 | 200，hash:true，返回本地钱包信息 |
-| GET /api/app/mine/currencys | 充值套餐 | 200，hash:true，返回空充值套餐列表 |
-| GET /api/app/mine/collect/infoList、/like、/publish | 收藏/点赞/发布列表 | 200，hash:true，返回空列表与 hasNext=false |
-| GET /api/app/mine/follow、/zhangdan、/iIncomes、/buyVid、/portrait | 关注/账单/收益/已购/头像 | 200，hash:true，返回本地空列表或账单结构 |
-| GET /api/app/vip/product | 会员套餐 | 200，hash:true，返回空会员套餐结构 |
-| POST /api/app/mine/feedback、/inviteBind、/collect、/like 等 | 个人中心操作 | 200，hash:true，返回成功空对象 |
-| GET /api/app/mine/announce/list | 公告列表 | 200 成功，hash:true，空列表 |
-| GET /api/app/content/update-markers | 内容更新标记 | 200 成功，hash:true，空模块标记 |
-| GET /api/app/ping/checkMessageTip | 消息提示检查 | 200 成功，hash:true，newsTip=false |
-| GET /api/app/vid/home/new/list | 首页最新视频列表 | 200 成功，hash:true，实时转发官方分页列表并改写播放地址为本地代理 |
-| GET /api/app/vid/info | 视频详情 | 200 成功，hash:true，按 videoID 实时获取官方详情并改写播放地址 |
-| GET /api/app/vid/h5/m3u8/v/:id | 视频 HLS 播放列表 | 200，按视频实时获取官方完整播放地址，返回指向官方 CDN 分片的 AES-128 播放列表（补全零 IV） |
-| GET /api/app/vid/key/sec、/api/app/vid/key/m3u8sec | HLS 解密密钥 | 200，按播放列表类型实时获取 16 字节密钥 |
-| GET /api/app/vid/m3u8sec | HLS 解密密钥 | 200，返回 16 字节 AES-128 密钥 |
-| GET /media/hls/real0.ts~real2.ts | 本地兜底预览资源 | 200，保留作为播放列表兜底预览 |
+| GET `/healthz` | 服务健康检查 | 返回运行状态 |
+| GET `/ping/domain`、`/ping/domain/refresh` | 启动域名配置 | 200 成功，`hash:false`，空配置列表 |
+| GET `/api/app/ping/check` | 应用连通性检查 | `hash:true`，AES-256-CBC 加密 `{"response":"pong"}` |
+| GET `/api/app/ping/domain`、`/ping/domain/refresh` | 应用域名与远程配置 | 保留官方 IMAGE/VID CDN 源，其余本地安全空配置 |
+| POST `/api/app/mine/login` | 设备登录 | 返回本地测试用户资料（默认 uid=1000001） |
+| GET `/api/app/modules/list/v2` | 首页/频道模块 | 转发官方模块并改写本地播放地址 |
+| GET `/api/app/vid/home/new/list` | 首页最新视频列表 | 转发官方分页列表，补齐本地下载地址 |
+| GET `/api/app/vid/info` | 视频详情 | 转发官方视频详情，补齐本地播放与下载地址 |
+| GET `/api/app/vid/m3u8/v/:id.m3u8` | HLS 播放列表 | 官方 CDN 分片由服务端解密后按本地密钥重新加密下发，支持预览/完整模式 |
+| GET `/api/app/vid/seg/:vid/:index.ts` | HLS 加密分片 | 校验 `uid`、`vid`、`mode`、`ticket` 后下发 |
+| GET `/api/app/vid/key/sec`、`/m3u8sec`、`/key/m3u8sec` | HLS 解密密钥 | 返回 16 字节密钥，播放列表鉴权参数校验 |
+| GET `/api/app/mine/info`、`/userInfo` | 个人资料 | 返回本地资料与 VIP 状态 |
+| POST `/api/app/mine/updateUserInfo` | 修改个人资料 | 本地持久化 |
+| GET `/api/app/mine/wallet` | 我的钱包 | 同步 VIP 每日下载额度并返回钱包与下载次数 |
+| GET `/api/app/mine/currencys` | 充值套餐 | 本地充值套餐与金币/VIP/预售产品 |
+| POST `/api/app/mine/recharge`、`/api/app/mine/topay`、`/api/app/product/buy` | 充值/购买 | 在线支付返回 `mode: "url"`，跳转本地模拟支付页并开通权益 |
+| GET `/pay/mock/:orderId` | 模拟支付页 | 按 VIP/预售/金币订单展示对应文案并完成权益发放 |
+| POST `/api/app/mine/download/use` | 消耗下载次数 | VIP 每日 99999 次，真实扣减并记录 |
+| POST `/api/app/media/drama/download/authorize` | 短剧下载授权 | 校验会员/短剧卡/预售/单剧解锁后返回视频模型 |
+| GET `/api/app/media/drama/feed`、`/media/drama/*` 等 | 短剧内容 | 转发官方短剧接口并改写会员/解锁/播放权益 |
+| GET `/api/app/media_content/info`、`/media_content/*` | 短剧内容详情 | 转发官方内容并同步试看、解锁和播放字段 |
+| GET `/api/app/vid/*` 等 | 视频/首页内容 | 转发官方接口并改写为本地代理播放地址 |
+| GET `/api/app/mine/*` | 个人中心 | 收藏、点赞、关注、作品、账单、公告、收益等本地接口 |
+| POST `/api/app/mine/collect`、`/like`、`/follow` 等 | 收藏/点赞/关注 | 本地持久化并同步计数 |
+| 社区相关接口 | 社区发帖、评论、点赞、收藏、关注 | 本地持久化存储与列表查询 |
+| 签到、任务、积分商城、兑换码接口 | 运营功能 | 本地持久化，兑换码按账号/区服限制次数 |
+| 会员、预售卡、短剧卡权益接口 | 商业化 | 金币解锁、VIP 免费看、短剧卡免费看、预售免费看、关闭试看短剧处理 |
 
-其他路径返回 404，未识别方法返回 405。不记录请求头、查询串或请求体。
+## 播放与下载链路
 
-## 未实现
+1. 视频列表/详情从官方接口获取元数据，`sourceURL`、`downloadUrl` 等统一改写为 `https://38.76.211.134/api/app/vid/m3u8/v/<id>.m3u8`。
+2. 播放列表接口按用户权益计算预览/完整模式，服务端从官方 CDN 拉取加密分片。
+3. 服务端使用官方密钥解密分片，再使用本地播放密钥与固定 IV=0 重新加密，通过 `/api/app/vid/seg/<vid>/<index>.ts` 下发。
+4. 下载功能复用同一套播放列表与分片链路：先调用 `/api/app/mine/download/use` 扣减次数，普通视频直接下载本地 m3u8；短剧先调用 `/api/app/media/drama/download/authorize` 获取授权后返回的视频模型，再入队下载。
+5. 官方 CDN `sourceList` 保持不变；服务端不持久化保存视频分片，只保存播放列表缓存、密钥缓存与用户状态。
 
-真实短剧内容、正式视频详情/播放授权、支付、用户数据、评论收藏分享、搜索、短剧、社区、我的等接口尚未实现。当前首页展示 3 条本地视频（封面字段留空，不再提供占位封面），首页列表和详情接口实时从官方获取最新内容（分页覆盖所有视频），点击后由本地 API 下发重写后的官方 CDN 播放列表和对应密钥，App 播放器直接从官方 CDN 拉取分片并本地 AES-128 解密播放完整视频。服务器不保存视频分片，仅保存官方登录令牌 official_token.txt（服务端配置，不提交 Git）、播放列表和密钥文件。CDN sourceList 保持官方 VID/IMAGE 源不变，本地视频使用指向 https://38.76.211.134 的绝对地址，不修改 CDN 配置。客户端的解码逻辑支持 hash:false 时直接读取 data，hash:true 时先用 encryptKey 与响应中的 12 字节 nonce 派生 AES key/iv 做 AES-256-CBC/PKCS7 解密。登录响应结构按官方设备登录样本（129 个字段）构造，标识与令牌为本地生成，IM 外部配置已关闭。
+## 数据与配置
+
+- 状态文件：`/var/lib/private/hg-drama-api/state.json`，保存用户钱包、VIP、预售、短剧解锁、下载记录、社区与运营数据。
+- 官方令牌：`official_token.txt`（仅服务端配置，不提交 Git）。
+- 关键常量：`OFFICIAL_API_BASE=https://hjjjjvbn.rlkfus.cn`，`OFFICIAL_CDN_HOSTS=https://mkkhsja.kuqawj.cn, https://sgdhsja.kuqawj.cn`，`LOCAL_PUBLIC_BASE=https://38.76.211.134`，`DEFAULT_UID=1000001`。
+- 未命中路由返回 404，方法不匹配返回 405；不记录请求头、查询串或请求体明文。
 
 ## 测试与运行
 
-运行 node --test server.test.js。systemd 单元使用临时用户并仅绑定回环地址。TLS 由现有 Caddy 承载，IP 证书通过 ACME shortlived profile 自动申请和续期。Let’s Encrypt 的 IP 证书仅采用约 160 小时的短期 profile，Caddy 配置已单独显式指定该 profile。
+- 语法检查：`node --check server.js`
+- 单元测试：`node --test server.test.js`
+- 线上服务：`systemctl status hg-drama-api` / `systemctl restart hg-drama-api`
+- 日志查看：`journalctl -u hg-drama-api -n 200 --no-pager`
 
-接口及代理依据 [Node.js HTTP 文档](https://nodejs.org/api/http.html)、[Caddy reverse_proxy 文档](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy)、[Caddy TLS 文档](https://caddyserver.com/docs/caddyfile/directives/tls) 和 [Let’s Encrypt IP 证书说明](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability)。
+systemd 单元使用临时用户并仅绑定回环地址。TLS 由现有 Caddy 承载，IP 证书通过 ACME shortlived profile 自动申请和续期。
