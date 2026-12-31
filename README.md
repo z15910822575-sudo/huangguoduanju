@@ -99,3 +99,12 @@ systemd 单元使用临时用户并仅绑定回环地址。TLS 由现有 Caddy �
 - 分享与证书：`/api/app/share/output` 生成并记录分享链接；`/api/app/mine/certificate/qr` 返回证书二维码信息。
 - 账号迁移状态：`/api/app/mine/migration/status|verify|confirm|cancel` 维护用户迁移状态机并持久化。
 - 验证：Syntax 检查通过；线上测试反馈提交/查询、邀请码绑定及邀请列表、账单/收益、提现申请与查询、背包/优惠券、分享输出、证书二维码、迁移状态查询与验证均返回正常，`hg-drama-api` 为 `active`。
+
+## 2026-12-31 直播、AI与支付引导接口转发
+
+- 扩展官方 POST 代理：支持 `/api/app/live/*`（直播模块、主播列表、推荐、观看详情）、`/api/app/ai/*`、`/api/app/ai_text_to_novel/*`、`/api/app/aimatev2/*`、`/api/app/aiplaza/*`，统一携带官方令牌转发并解密返回。
+- 直播接口增加安全兜底：官方返回参数错误或非对象结构时返回空列表结构 `{list:[],hasNext:false,total:0,community_module:null}`，观看接口返回离线占位结构，避免客户端解析异常。
+- 支付引导：`GET /api/app/payment/guide` 携带查询参数转发官方，异常时返回本地禁用配置；`POST /api/app/payment/guide/impression` 本地记录曝光并返回成功。
+- 好友列表：`GET /api/app/friend/list` 基于本人关注、粉丝及邀请绑定关系返回好友列表，字段兼容 `friendId/uid/name/portrait/remark`。
+- 上传配置：`GET /api/app/sts/upload/config` 返回本地存储上传配置，上传地址指向现有 `/api/app/vid/uploadStatic`。
+- 验证：`node --check server.js` 通过；线上 GET AI 模型列表/分类列表/记录列表正常返回，直播 POST 接口返回安全空结构，支付引导曝光、好友列表、上传配置均正常，`hg-drama-api` 为 `active`。

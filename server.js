@@ -2798,6 +2798,77 @@ function createHttpServer() {
       return;
     }
 
+    if (pathname === '/api/app/friend/list') {
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      const viewer = getUser(uid);
+      const ids = new Set();
+      Object.keys(viewer.follows || {}).forEach((id) => ids.add(String(id)));
+      for (const u of Object.values(appState.users || {})) {
+        if (!u) continue;
+        if (String(u.invitedBy || '') === String(ensureMyInviteCode(viewer))) ids.add(String(u.uid));
+        if (u.follows && u.follows[String(uid)]) ids.add(String(u.uid));
+      }
+      const list = [];
+      for (const id of ids) {
+        const target = Number(id);
+        if (!Number.isFinite(target) || target === Number(uid)) continue;
+        const p = getUserProfile(target);
+        list.push({
+          friendId: target, friendID: target, uid: target, userID: target,
+          name: p.name || `用户${target}`, nickname: p.name || `用户${target}`,
+          portrait: p.portrait || '', avatar: p.portrait || '',
+          remark: '', status: 1, online: false,
+        });
+      }
+      sendEncrypted(request, response, { list, hasNext: false, total: list.length });
+      return;
+    }
+
+    if (pathname === '/api/app/sts/upload/config') {
+      const uploadUrl = `${LOCAL_PUBLIC_BASE}/api/app/vid/uploadStatic`;
+      const config = {
+        endpoint: LOCAL_PUBLIC_BASE, bucket: 'local', region: 'local',
+        uploadUrl, uploadURL: uploadUrl, url: uploadUrl,
+        host: LOCAL_PUBLIC_BASE, cdn: LOCAL_PUBLIC_BASE,
+        accessKeyId: '', accessKeySecret: '', securityToken: '',
+        expiration: new Date(Date.now() + 3600 * 1000).toISOString(),
+        maxSize: 20 * 1024 * 1024, provider: 'local',
+      };
+      sendEncrypted(request, response, { ...config, uploadConfig: config });
+      return;
+    }
+
+    if (pathname === '/api/app/payment/guide/impression') {
+      readJsonBody(request).then((body) => {
+        const uid = Number((body && body.uid) || searchParams.get('uid') || DEFAULT_UID);
+        const user = getUser(uid);
+        if (!Array.isArray(user.paymentGuideImpressions)) user.paymentGuideImpressions = [];
+        user.paymentGuideImpressions.unshift({ at: new Date().toISOString(), body: body || {} });
+        if (user.paymentGuideImpressions.length > 200) user.paymentGuideImpressions.length = 200;
+        saveAppState();
+        sendJson(request, response, 200, encryptedResponse({ success: true, status: 1 }));
+      }).catch(() => sendJson(request, response, 200, encryptedResponse({ success: true, status: 1 })));
+      return;
+    }
+
+    if (pathname === '/api/app/payment/guide') {
+      const forwardParams = new URLSearchParams(searchParams);
+      forwardParams.delete('uid');
+      const query = forwardParams.toString() ? `?${forwardParams.toString()}` : '';
+      const token = readOfficialToken();
+      if (!token) {
+        sendEncrypted(request, response, { show: false, enabled: false, segment: '', scenes: {} });
+        return;
+      }
+      officialApiJson(`${pathname}${query}`)
+        .then((data) => {
+          if (data && typeof data === 'object' && !Array.isArray(data)) sendEncrypted(request, response, data);
+          else sendEncrypted(request, response, { show: false, enabled: false, segment: '', scenes: {} });
+        })
+        .catch(() => sendEncrypted(request, response, { show: false, enabled: false, segment: '', scenes: {} }));
+      return;
+    }
+
     if (pathname === '/api/app/mine/mobileBind') {
       const uid = Number(searchParams.get('uid') || DEFAULT_UID);
       readJsonBody(request).then((body) => {
@@ -3486,6 +3557,11 @@ function createHttpServer() {
       || pathname === '/api/app/vid/library/search'
       || pathname === '/api/app/media/search'
       || pathname === '/api/app/media/library/search'
+      || pathname.startsWith('/api/app/live/')
+      || pathname.startsWith('/api/app/ai/')
+      || pathname.startsWith('/api/app/ai_text_to_novel/')
+      || pathname.startsWith('/api/app/aimatev2/')
+      || pathname.startsWith('/api/app/aiplaza/')
     )) {
       readJsonBody(request).then(async (body) => {
         const uid = Number(searchParams.get('uid') || DEFAULT_UID);
@@ -3495,12 +3571,24 @@ function createHttpServer() {
         forwardParams.delete('uid');
         const query = forwardParams.toString() ? `?${forwardParams.toString()}` : '';
         try {
-          const data = await officialApiJsonPost(`${pathname}${query}`, payload);
+          let data = await officialApiJsonPost(`${pathname}${query}`, payload);
+          if (pathname.startsWith('/api/app/live/') && (!data || typeof data !== 'object' || Array.isArray(data))) {
+            data = pathname.includes('/watch/')
+              ? { isOnline: false, playUrl: '', streamUrl: '' }
+              : { list: [], hasNext: false, total: 0, community_module: null };
+          }
           if (pathname.startsWith('/api/app/media')) rewriteDramaPayload(data, uid);
           rewriteContentVideos(data, uid);
           socialRewritePayload(data, uid);
           sendJson(request, response, 200, encryptedResponse(data));
         } catch {
+          if (pathname.startsWith('/api/app/live/')) {
+            const fallback = pathname.includes('/watch/')
+              ? { isOnline: false, playUrl: '', streamUrl: '' }
+              : { list: [], hasNext: false, total: 0, community_module: null };
+            sendJson(request, response, 200, encryptedResponse(fallback));
+            return;
+          }
           sendJson(request, response, 502, { code: 5020, msg: 'upstream unavailable', data: null });
         }
       }).catch(() => sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null }));
