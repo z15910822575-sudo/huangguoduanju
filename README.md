@@ -175,3 +175,9 @@ systemd 单元使用临时用户并仅绑定回环地址。TLS 由现有 Caddy �
 - 修复 `GET /api/app/ping/store_url`：此前返回空对象，官方实际返回字符串下载地址；现转发官方地址（类型保持字符串，失败时回退 `https://hgdj2.cyou/`）。
 - 复查剩余配置差异：`advanceStatus` 动态状态由本地 `/product/advanceStatus` 控制、`paymentStatusPopup`/`paymentGuide` 保持本地禁用策略、`recommendVipIds` 中商品 ID 不在本地会员商品列表内暂不启用、`broadcast` 需要长连接广播暂不开启。
 - 验证：`node --check server.js` 通过；线上 `/api/app/mine/announce/list` 返回 1 条公告，`/api/app/content/update-markers` 返回官方 `modules` 标记，`/api/app/ping/store_url` 返回官方字符串地址；`hg-drama-api` 为 `active`。
+
+## 2026-12-31 推荐列表与短剧空 Tab 兜底
+
+- 修复 `GET /api/app/vid/recommend/list`：官方接口返回空 `list`（客户端频繁调用用于推荐/热榜列表），新增本地兜底：官方为空时取官方首页真实视频，按 `pageNumber/pageSize` 分页返回，并写入当前 `updatedAt`；播放地址改写为本地 m3u8。
+- 修复短剧频道空的 `热门短剧`（`6a9bf63934f94ed003a8fc60`）与 `AI短剧`（`6a9bf75234f94ed003a8fc63`）模块：官方返回 `enabled:false` 空数据；新增 `/api/app/media/drama/home` 本地兜底，空模块时复用官方 `优质短剧` 模块（`6ad5e781d7e9ef93f321ed2b`）的 20 条 grid、20 条 banners、8 个 topics，并将 `moduleId` 保持为请求的 tab，执行 `rewriteDramaPayload`/`socialRewritePayload` 保持本地播放与社区改写。
+- 验证：`/api/app/vid/recommend/list` 返回 `list=20, hasNext=true, updatedAt` 非空且首条为本地 m3u8；短剧四个模块 `黄果原创/优质短剧/热门短剧/AI短剧` 均返回 `enabled:true, banners=20, grid=20, topics=6~8`；`node --check server.js` 通过，`hg-drama-api` 为 `active`。

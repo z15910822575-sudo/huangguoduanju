@@ -4461,6 +4461,44 @@ function createHttpServer() {
       return;
     }
 
+    if (pathname === '/api/app/media/drama/home') {
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      const moduleId = String(searchParams.get('moduleId') || '');
+      const forwardParams = new URLSearchParams(searchParams);
+      forwardParams.delete('uid');
+      const query = forwardParams.toString() ? '?' + forwardParams.toString() : '';
+      const loadFallback = async () => {
+        const active = await officialApiJson('/api/app/media/drama/home?moduleId=6ad5e781d7e9ef93f321ed2b');
+        if (!active || typeof active !== 'object' || !active.grid || !Array.isArray(active.grid.list) || !active.grid.list.length) return null;
+        return { ...active, moduleId: moduleId || active.moduleId, enabled: true };
+      };
+      if (!readOfficialToken()) {
+        rewriteDramaPayload({ moduleId, enabled: false, banners: [], grid: { list: [], hasNext: false }, topics: [] }, uid); socialRewritePayload({ moduleId, enabled: false, banners: [], grid: { list: [], hasNext: false }, topics: [] }, uid); sendJson(request, response, 200, encryptedResponse({ moduleId, enabled: false, banners: [], grid: { list: [], hasNext: false }, topics: [] }));
+        return;
+      }
+      officialApiJson(pathname + query)
+        .then(async (data) => {
+          if (data && typeof data === 'object' && data.enabled !== false && data.grid && Array.isArray(data.grid.list) && data.grid.list.length) {
+            rewriteDramaPayload(data, uid); socialRewritePayload(data, uid); sendJson(request, response, 200, encryptedResponse(data));
+            return;
+          }
+          const fallback = await loadFallback();
+          if (fallback) {
+            rewriteDramaPayload(fallback, uid); socialRewritePayload(fallback, uid); sendJson(request, response, 200, encryptedResponse(fallback));
+            return;
+          }
+          rewriteDramaPayload(data && typeof data === 'object' && !Array.isArray(data) ? data : { moduleId, enabled: false, banners: [], grid: { list: [], hasNext: false }, topics: [] }, uid); socialRewritePayload(data && typeof data === 'object' && !Array.isArray(data) ? data : { moduleId, enabled: false, banners: [], grid: { list: [], hasNext: false }, topics: [] }, uid); sendJson(request, response, 200, encryptedResponse(data && typeof data === 'object' && !Array.isArray(data) ? data : { moduleId, enabled: false, banners: [], grid: { list: [], hasNext: false }, topics: [] }));
+        })
+        .catch(async () => {
+          try {
+            const fallback = await loadFallback();
+            if (fallback) { rewriteDramaPayload(fallback, uid); socialRewritePayload(fallback, uid); sendJson(request, response, 200, encryptedResponse(fallback)); return; }
+          } catch {}
+          rewriteDramaPayload({ moduleId, enabled: false, banners: [], grid: { list: [], hasNext: false }, topics: [] }, uid); socialRewritePayload({ moduleId, enabled: false, banners: [], grid: { list: [], hasNext: false }, topics: [] }, uid); sendJson(request, response, 200, encryptedResponse({ moduleId, enabled: false, banners: [], grid: { list: [], hasNext: false }, topics: [] }));
+        });
+      return;
+    }
+
     if ((request.method === 'GET' || request.method === 'HEAD') && pathname.startsWith('/api/app/media') && readOfficialToken()) {
       const forwardParams = new URLSearchParams(searchParams);
       forwardParams.delete('uid');
@@ -4496,6 +4534,50 @@ function createHttpServer() {
         })
         .catch(() => {
           sendJson(request, response, 200, encryptedResponse({ count: 0, list: [] }));
+        });
+      return;
+    }
+
+    if (pathname === '/api/app/vid/recommend/list') {
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      const pageNumber = Math.max(1, parseInt(searchParams.get('pageNumber') || '1', 10) || 1);
+      const pageSize = Math.min(50, Math.max(1, parseInt(searchParams.get('pageSize') || '20', 10) || 20));
+      const forwardParams = new URLSearchParams(searchParams);
+      forwardParams.delete('uid');
+      const query = forwardParams.toString() ? '?' + forwardParams.toString() : '';
+      const loadFallback = async () => {
+        const home = await officialApiJson('/api/app/vid/home/new/list?pageNumber=1&pageSize=50');
+        const raw = Array.isArray(home && home.videos) ? home.videos : [];
+        const all = raw.filter((v) => v && v.id).map((v) => ({ ...v, id: String(v.id) }));
+        const start = (pageNumber - 1) * pageSize;
+        return { list: all.slice(start, start + pageSize), hasNext: start + pageSize < all.length };
+      };
+      const sendRec = (data) => {
+        rewriteContentVideos(data, uid);
+        sendJson(request, response, 200, encryptedResponse(data));
+      };
+      if (!readOfficialToken()) {
+        sendJson(request, response, 200, encryptedResponse({ list: [], hasNext: false, updatedAt: '' }));
+        return;
+      }
+      officialApiJson(pathname + query)
+        .then(async (data) => {
+          if (data && typeof data === 'object' && !Array.isArray(data) && Array.isArray(data.list) && data.list.length) {
+            sendRec(data);
+            return;
+          }
+          const fallback = await loadFallback();
+          const now = new Date();
+          const updatedAt = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0') + ' ' + String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
+          sendRec({ ...(data && typeof data === 'object' && !Array.isArray(data) ? data : {}), list: fallback.list, hasNext: fallback.hasNext, updatedAt });
+        })
+        .catch(async () => {
+          try {
+            const fallback = await loadFallback();
+            sendRec({ list: fallback.list, hasNext: fallback.hasNext, updatedAt: '' });
+          } catch {
+            sendJson(request, response, 200, encryptedResponse({ list: [], hasNext: false, updatedAt: '' }));
+          }
         });
       return;
     }
