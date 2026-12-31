@@ -2094,7 +2094,9 @@ function activateVip(uid, product) {
   return vip;
 }
 
-const PAY_MOCK_SECRET = process.env.HG_PAY_MOCK_SECRET || 'hg-drama-pay-mock-v1';
+const PAY_MOCK_SECRET_ENV = String(process.env.HG_PAY_MOCK_SECRET || '').trim();
+const PAY_MOCK_SECRET = PAY_MOCK_SECRET_ENV || crypto.randomBytes(32).toString('hex');
+if (!PAY_MOCK_SECRET_ENV) console.warn('[security] HG_PAY_MOCK_SECRET not set; using ephemeral mock payment secret');
 function payMockToken(orderId) {
   return crypto.createHmac('sha256', PAY_MOCK_SECRET).update(`mock:${orderId}`).digest('hex').slice(0, 32);
 }
@@ -3051,6 +3053,13 @@ function createHttpServer() {
           sendJson(request, response, 429, { code: 4290, msg: '请求过于频繁，请稍后再试', data: null });
           return;
         }
+      } else {
+        const clientIp = adminClientIp(request);
+        if (!checkActionRate(`public:${clientIp}`, 600, 60 * 1000)) {
+          request.resume();
+          sendJson(request, response, 429, { code: 4290, msg: '请求过于频繁，请稍后再试', data: null });
+          return;
+        }
       }
     }
 
@@ -4000,18 +4009,6 @@ function createHttpServer() {
       return;
     }
 
-    if (pathname === '/api/app/mine/publish/delete') {
-      readJsonBody(request).then((body) => {
-        const uid = Number((body && body.uid) || searchParams.get('uid') || DEFAULT_UID);
-        const id = socialBodyId(body || {}) || String(searchParams.get('id') || '');
-        const before = (appState.socialPosts || []).length;
-        appState.socialPosts = (appState.socialPosts || []).filter((p) => !(p && p.id === id && String(p.uid) === String(uid)));
-        if (appState.socialPosts.length !== before) saveAppState();
-        sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, deleted: before !== appState.socialPosts.length, msg: '删除成功', id }));
-      }).catch(() => sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null }));
-      return;
-    }
-
     if (pathname === '/api/app/mine/collect') {
       if (request.method === 'GET' || request.method === 'HEAD') {
         const uid = Number(searchParams.get('uid') || DEFAULT_UID);
@@ -4214,14 +4211,16 @@ function createHttpServer() {
       const uid = Number(searchParams.get('uid') || DEFAULT_UID);
       readJsonBody(request).then((body) => {
         const b = body || {};
-        const mobile = String(b.mobile || b.phone || b.mobilePhone || b.tel || '').trim();
-        if (mobile) {
-          const result = applyUserProfile(uid, { mobile });
-          completeGrowthTask(uid, (task) => task.title.includes('绑定手机'));
-          console.log('[mobile-bind]', uid, result.profile.mobile);
+        const mobile = String(b.mobile || b.phone || b.mobilePhone || b.tel || '').trim().replace(/^\+?86/, '');
+        if (!/^1[3-9]\d{9}$/.test(mobile)) {
+          sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: '请输入正确的手机号' }));
+          return;
         }
+        const result = applyUserProfile(uid, { mobile });
+        completeGrowthTask(uid, (task) => task.title.includes('绑定手机'));
+        console.log('[mobile-bind]', uid, result.profile.mobile);
         sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, msg: '绑定成功', mobile: getUserProfile(uid).mobile }));
-      }).catch(() => sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, msg: '绑定成功' })));
+      }).catch(() => sendJson(request, response, 200, encryptedResponse({ success: false, status: 0, msg: '手机号绑定失败' })));
       return;
     }
 
@@ -4261,7 +4260,7 @@ function createHttpServer() {
           inviterUser.inviteRecords.unshift({ uid, at: user.invitedAt });
           if (inviterUser.inviteRecords.length > 500) inviterUser.inviteRecords.length = 500;
         }
-        completeGrowthTask(uid, (task) => task.title.includes('邀请'));
+        if (inviterUid) completeGrowthTask(inviterUid, (task) => task.title.includes('邀请'));
         saveAppState();
         console.log('[invite-bind]', uid, normalized, inviterUid);
         sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, msg: '绑定成功', inviteCode: normalized, inviterUid }));
@@ -4417,7 +4416,12 @@ function createHttpServer() {
     if (pathname === '/api/app/mine/iIncomes') {
       const uid = Number(searchParams.get('uid') || DEFAULT_UID);
       const user = getUser(uid);
-      const incomes = (user.transactions || []).filter((t) => t && (Number(t.coins || 0) > 0 || Number(t.money || 0) > 0 || Number(t.integral || 0) > 0 || ['reward', 'recharge', 'checkin'].includes(String(t.type || ''))));
+      const incomes = (user.transactions || []).filter((t) => {
+        if (!t) return false;
+        const type = String(t.type || '');
+        if (type === 'recharge' || type === 'withdraw') return false;
+        return Number(t.coins || 0) > 0 || Number(t.money || 0) > 0 || Number(t.integral || 0) > 0 || ['reward', 'checkin'].includes(type);
+      });
       const list = incomes.map((t, i) => buildBillEntry(t, i));
       sendEncrypted(request, response, { list, hasNext: false, total: list.length });
       return;
@@ -4487,7 +4491,11 @@ function createHttpServer() {
       const list = txs.map((t, i) => buildBillEntry(t, i));
       const incomeCoins = txs.reduce((acc, t) => acc + Math.max(0, Number(t.coins || 0)), 0);
       const expendCoins = txs.reduce((acc, t) => acc + Math.min(0, Number(t.coins || 0)), 0);
-      const incomeMoney = txs.reduce((acc, t) => acc + Math.max(0, Number(t.money || 0)), 0);
+      const incomeMoney = txs.reduce((acc, t) => {
+        const type = String(t && t.type || '');
+        if (type === 'recharge' || type === 'withdraw') return acc;
+        return acc + Math.max(0, Number(t && t.money || 0));
+      }, 0);
       sendEncrypted(request, response, {
         income: (incomeMoney / 100).toFixed(2),
         incomeCoins,
