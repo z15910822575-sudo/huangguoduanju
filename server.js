@@ -101,6 +101,54 @@ function decryptHashData(data) {
   return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
 }
 
+const MEDIA_UPSTREAM_MAX_CONCURRENCY = 4;
+const MEDIA_UPSTREAM_MAX_RETRIES = 2;
+let mediaUpstreamActive = 0;
+const mediaUpstreamWaiters = [];
+function runMediaUpstream(task) {
+  return new Promise((resolve, reject) => {
+    const start = () => {
+      mediaUpstreamActive += 1;
+      Promise.resolve()
+        .then(task)
+        .then(resolve, reject)
+        .finally(() => {
+          mediaUpstreamActive -= 1;
+          const next = mediaUpstreamWaiters.shift();
+          if (next) next();
+        });
+    };
+    if (mediaUpstreamActive < MEDIA_UPSTREAM_MAX_CONCURRENCY) start();
+    else mediaUpstreamWaiters.push(start);
+  });
+}
+function isRetryableMediaStatus(status) {
+  return status === 408 || status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+}
+async function mediaUpstreamFetch(url, headers) {
+  let lastError = null;
+  for (let attempt = 0; attempt <= MEDIA_UPSTREAM_MAX_RETRIES; attempt += 1) {
+    try {
+      return await runMediaUpstream(async () => {
+        const response = await fetch(url, { headers, signal: AbortSignal.timeout(20000) });
+        if (!response.ok) {
+          const error = new Error(`HTTP ${response.status}`);
+          error.statusCode = response.status;
+          try { await response.arrayBuffer(); } catch {}
+          throw error;
+        }
+        return Buffer.from(await response.arrayBuffer());
+      });
+    } catch (error) {
+      lastError = error;
+      const retryable = Boolean(error) && (error.statusCode === undefined || isRetryableMediaStatus(error.statusCode));
+      if (!retryable || attempt >= MEDIA_UPSTREAM_MAX_RETRIES) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 300 * (attempt + 1)));
+    }
+  }
+  throw lastError || new Error('upstream failed');
+}
+
 async function officialFetch(pathname, useApiHeaders) {
   const token = readOfficialToken();
   if (!token) throw new Error('official token missing');
@@ -119,17 +167,26 @@ async function officialFetch(pathname, useApiHeaders) {
         'user-agent': 'ExoPlayer',
         'accept-encoding': 'identity',
       };
-  const response = await fetch(`${OFFICIAL_API_BASE}${pathname}`, {
-    headers,
-    signal: AbortSignal.timeout(20000),
-  });
-  if (!response.ok) throw new Error(`official HTTP ${response.status}`);
-  return Buffer.from(await response.arrayBuffer());
+  const url = `${OFFICIAL_API_BASE}${pathname}`;
+  if (useApiHeaders) {
+    const response = await fetch(url, { headers, signal: AbortSignal.timeout(20000) });
+    if (!response.ok) throw new Error(`official HTTP ${response.status}`);
+    return Buffer.from(await response.arrayBuffer());
+  }
+  try {
+    return await mediaUpstreamFetch(url, headers);
+  } catch (error) {
+    if (error && error.statusCode) throw new Error(`official HTTP ${error.statusCode}`);
+    throw error;
+  }
 }
 
-async function officialApiJson(pathname) {
+async function officialApiJson(pathname, options) {
   const raw = await officialFetch(pathname, true);
   const wrapper = JSON.parse(raw.toString('utf8'));
+  if (options && options.requireSuccess && wrapper && wrapper.code !== undefined && Number(wrapper.code) !== 200) {
+    throw new Error(`official code ${wrapper.code}${wrapper.msg ? `: ${wrapper.msg}` : ''}`);
+  }
   const data = wrapper.hash && typeof wrapper.data === 'string'
     ? JSON.parse(decryptHashData(wrapper.data))
     : wrapper.data;
@@ -1412,12 +1469,13 @@ async function getDecryptedSegment(videoId, index, preparedPlan, uid = 0) {
     plan = parseSegmentPlan(videoId, raw, info && info.freeTime);
   }
   if (!plan.urls[index]) throw new Error('segment index out of range');
-  const upstream = await fetch(plan.urls[index], {
-    headers: { 'user-agent': 'ExoPlayer', accept: '*/*' },
-    signal: AbortSignal.timeout(20000),
-  });
-  if (!upstream.ok) throw new Error(`segment HTTP ${upstream.status}`);
-  const upstreamData = Buffer.from(await upstream.arrayBuffer());
+  let upstreamData;
+  try {
+    upstreamData = await mediaUpstreamFetch(plan.urls[index], { 'user-agent': 'ExoPlayer', accept: '*/*' });
+  } catch (error) {
+    if (error && error.statusCode) throw new Error(`segment HTTP ${error.statusCode}`);
+    throw error;
+  }
   let output = upstreamData;
   if (upstreamData.length > 0 && upstreamData[0] !== 0x47) {
     const key = await getSegmentKey(plan.keyType);
@@ -4272,14 +4330,17 @@ function createHttpServer() {
         const forwardParams = new URLSearchParams(searchParams);
         forwardParams.delete('uid');
         const query = forwardParams.toString() ? `?${forwardParams.toString()}` : '';
-        officialApiJson(`${pathname}${query}`)
+        officialApiJson(`${pathname}${query}`, { requireSuccess: true })
           .then((data) => {
             const sourceList = Array.isArray(data && data.list) ? data.list : (Array.isArray(data && data.videos) ? data.videos : (Array.isArray(data && data.vInfos) ? data.vInfos : []));
             const official = sourceList.filter((v) => v && v.id).map((v) => socialApplyVideo(rewriteContentVideos(v, uid), uid));
             const list = [...localVideos, ...official];
             sendJson(request, response, 200, encryptedResponse({ ...(data && typeof data === 'object' && !Array.isArray(data) ? data : {}), list, videos: list, vInfos: list, hasNext: Boolean(data && data.hasNext), total: list.length }));
           })
-          .catch(() => sendJson(request, response, 200, encryptedResponse({ list: localVideos, videos: localVideos, vInfos: localVideos, hasNext: false, total: localVideos.length })));
+          .catch((error) => {
+            console.warn('[community] official recommend unavailable:', error && error.message ? error.message : String(error));
+            sendJson(request, response, 200, encryptedResponse({ list: localVideos, videos: localVideos, vInfos: localVideos, hasNext: false, total: localVideos.length }));
+          });
         return;
       }
       sendJson(request, response, 200, encryptedResponse({ list: localVideos, videos: localVideos, vInfos: localVideos, hasNext: false, total: localVideos.length }));

@@ -282,3 +282,10 @@ systemd 单元使用临时用户并仅绑定回环地址。TLS 由现有 Caddy �
 - 问题定位：逐条探测 155 个首页/金币/视频模块视频，发现 `69cf4345ca8277854360cc61` 的 m3u8 正常返回但首个分片请求返回 502，服务端日志为 `[seg] ... ERR ... bad decrypt`。官方播放列表使用 `#EXT-X-KEY:URI="/api/app/vid/lsjsec"`，而 `keyTypeFromPlaylist`、`parseSegmentPlan` 仅识别 `m3u8sec` 与 `sec`，把 `lsjsec` 当作 `sec` 密钥解密导致失败。
 - 修复：补充 `lsjsec` 密钥类型识别（`keyTypeFromPlaylist` 与 `parseSegmentPlan`），分片解密及本地播放票据密钥接口统一使用官方 `lsjsec` 密钥；原有 `sec` / `m3u8sec` 逻辑不变。
 - 验证：`node --check server.js` 通过；重启部署后复测 `69cf4345ca8277854360cc61` 的 m3u8、密钥、分片均 200，使用返回密钥按 IV=0 解密后首字节为 `0x47`（有效 TS）；同时回归 `69e982bff3399ec50220e4e9`（sec）与 `6a705a76713e74c6c571aba1`（m3u8sec）播放链路均正常；155 个视频中仅该视频受 lsjsec 影响，修复后全部通过 m3u8 + 密钥 + 首分片验证。
+
+
+## 2027-01-01 上游媒体重试/限流与社区推荐上游错误校验
+
+- 媒体上游重试与并发限制：为官方 m3u8、密钥、分片上游请求增加统一 `mediaUpstreamFetch`，全局并发上限 4、最多重试 2 次（对 408/429/500/502/503/504 与网络超时进行 300ms/600ms 退避重试），保留 `official HTTP <status>` / `segment HTTP <status>` 错误语义；修复多用户并发预加载时官方上游短时 502 直接透传给客户端的问题。
+- 社区推荐错误校验：`officialApiJson` 支持 `requireSuccess` 校验官方返回 `code`，`/api/app/vid/community/recommend` 在官方返回 `code:4001` 等非 200 状态时不再把占位数组当作空列表成功结果，改为记录 `[community] official recommend unavailable: ...` 告警并回退本地帖子列表。
+- 验证：`node --check server.js` 通过；辅助测试验证 502 重试后成功、404 不重试、12 路并发上游最大并发为 4；线上重启后主账号登录、首页、社区接口均返回 200，社区官方 4001 已输出告警日志；6 路并发 m3u8 全部 200，`lsjsec` 视频 m3u8/密钥/首分片链路正常。
