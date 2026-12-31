@@ -2098,12 +2098,10 @@ const adminLoginIpAttempts = new Map();
 
 function adminClientIp(request) {
   const headers = request.headers || {};
-  const cf = String(headers['cf-connecting-ip'] || '').trim();
-  if (cf) return cf.slice(0, 64);
+  // Service is behind local Caddy only; never trust client-controlled cf-connecting-ip/x-real-ip.
+  // Caddy sets/appends X-Forwarded-For with the real peer; use the right-most hop it appended.
   const xff = String(headers['x-forwarded-for'] || '').split(',').map((v) => v.trim()).filter(Boolean);
-  if (xff.length) return xff[0].slice(0, 64);
-  const xr = String(headers['x-real-ip'] || '').trim();
-  if (xr) return xr.slice(0, 64);
+  if (xff.length) return xff[xff.length - 1].slice(0, 64);
   return String((request.socket && request.socket.remoteAddress) || 'unknown').slice(0, 64);
 }
 
@@ -4340,11 +4338,17 @@ function createHttpServer() {
         const user = getUser(uid);
         const kind = String(searchParams.get('type') || searchParams.get('orderType') || '').toLowerCase();
         const withdrawals = (user.withdrawals || []).map((w, i) => ({ ...w, orderType: 'withdraw', title: w.title || '提现', createdAt: w.createdAt || w.at || '' }));
-        const recharges = (user.orders || []).map((o, i) => ({
-          ...o, orderType: 'recharge', title: o.title || `充值 ${o.typeName || ''}`.trim(),
-          amount: o.amount || o.coins || 0, status: Number(o.status || 1),
-          createdAt: o.createdAt || o.at || '', time: o.at || o.createdAt || '',
-        }));
+        const recharges = (user.orders || []).map((o, i) => {
+          const rawStatus = o && o.status;
+          const statusNum = rawStatus === undefined || rawStatus === null ? 1 : Number(rawStatus);
+          const cleanStatus = Number.isFinite(statusNum) ? statusNum : 1;
+          return {
+            ...o, orderType: 'recharge', title: o.title || `充值 ${o.typeName || ''}`.trim(),
+            amount: o.amount || o.coins || 0, status: cleanStatus,
+            statusText: o.statusText || (cleanStatus === 1 ? '已完成' : cleanStatus === 0 ? '待支付' : cleanStatus === 2 ? '已退款' : '处理中'),
+            createdAt: o.createdAt || o.at || '', time: o.at || o.createdAt || '',
+          };
+        });
         let list = [...withdrawals, ...recharges];
         if (kind.includes('withdraw') || kind === 'withdrawal') list = withdrawals;
         else if (kind.includes('recharge')) list = recharges;
