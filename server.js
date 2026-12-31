@@ -285,6 +285,25 @@ function rewriteDramaPayload(value, uid = DEFAULT_UID) {
   return value;
 }
 
+function syncDownloadWallet(uid = DEFAULT_UID) {
+  const user = getUser(uid);
+  const wallet = user.wallet;
+  const today = localDateKey();
+  const vip = isVipActive(uid);
+  if (!wallet.downloadDay || wallet.downloadDay !== today) {
+    wallet.downloadDay = today;
+    wallet.downloadRemain = vip ? 99999 : 0;
+    wallet.downloadVip = vip;
+  }
+  if (vip && wallet.downloadVip !== true) {
+    wallet.downloadRemain = Math.max(Number(wallet.downloadRemain || 0), 99999);
+    wallet.downloadVip = true;
+  }
+  if (!vip) wallet.downloadVip = false;
+  wallet.downloadCount = Math.max(0, Number(wallet.downloadRemain || 0));
+  return wallet;
+}
+
 function creditRecharge(uid, pkg, orderId) {
   const user = getUser(uid);
   const coins = Number(pkg.amount || 0) + Number(pkg.giveGold || 0) + Number(pkg.giveFruitCoin || 0);
@@ -364,6 +383,11 @@ function withLocalPlayback(video, uid = DEFAULT_UID) {
     sourceURL: url,
     h265Url: url,
     previewURL: url,
+    downloadUrl: url,
+    h265DownloadUrl: url,
+    m3u8: url,
+    m3u8Url: url,
+    downloadAllow: 1,
     coins: VIDEO_PRICE_COINS,
     originCoins: VIDEO_PRICE_COINS,
     discountAreaPrice: 0,
@@ -941,7 +965,20 @@ async function getVideoPlaylistData(videoId) {
   const task = (async () => {
     let info = playbackInfoCache.get(videoId);
     if (!info || !info.sourceURL) {
-      const official = await fetchVideoInfo(videoId);
+      let official = null;
+      try { official = await fetchVideoInfo(videoId); } catch {}
+      if ((!official || !official.sourceURL) && readOfficialToken()) {
+        try {
+          const content = mediaContentCache.get(videoId) || await officialApiJson(`/api/app/media_content/info?id=${encodeURIComponent(videoId)}`);
+          const stored = getUser(DEFAULT_UID).dramaUnlocks[videoId] || {};
+          const source = String((content && (content.videoUrl || content.previewVideoUrl)) || stored.videoUrl || stored.h265Url || '').trim();
+          if (source) official = { sourceURL: source, freeTime: 0 };
+          if (content && !mediaContentCache.has(videoId)) {
+            mediaContentCache.set(videoId, content);
+            if (mediaContentCache.size > 300) mediaContentCache.delete(mediaContentCache.keys().next().value);
+          }
+        } catch {}
+      }
       if (!official || !official.sourceURL) throw new Error('official sourceURL missing');
       info = { sourceURL: official.sourceURL, freeTime: official.freeTime };
       playbackInfoCache.set(videoId, info);
@@ -2207,7 +2244,7 @@ function createHttpServer() {
 
     if (pathname === '/api/app/mine/wallet') {
       const uid = Number(searchParams.get('uid') || DEFAULT_UID);
-      sendEncrypted(request, response, getUser(uid).wallet);
+      sendEncrypted(request, response, syncDownloadWallet(uid));
       return;
     }
 
@@ -2557,7 +2594,80 @@ function createHttpServer() {
       return;
     }
 
-    if (pathname === '/api/app/mine/feedback' || pathname === '/api/app/mine/download/use' || pathname === '/api/app/mine/publish/delete' || pathname === '/api/app/mine/mobileLoginOnly') {
+    if (pathname === '/api/app/mine/download/use') {
+      readJsonBody(request).then((body) => {
+        const uid = Number((body && body.uid) || searchParams.get('uid') || DEFAULT_UID);
+        if (!isVipActive(uid)) {
+          console.log('[download-use]', uid, 'not-vip');
+          sendJson(request, response, 200, encryptedResponse({ status: 400, msg: '开通会员即可获取下载次数', remainDownloadCount: 0, todayDownloadCount: 0, downloadCount: 0 }));
+          return;
+        }
+        const wallet = syncDownloadWallet(uid);
+        if (Number(wallet.downloadRemain || 0) <= 0) {
+          console.log('[download-use]', uid, 'no-remain');
+          sendJson(request, response, 200, encryptedResponse({ status: 400, msg: '今日下载次数已用完，明日再来', remainDownloadCount: 0, todayDownloadCount: 0, downloadCount: 0 }));
+          return;
+        }
+        wallet.downloadRemain = Math.max(0, Number(wallet.downloadRemain || 0) - 1);
+        wallet.downloadCount = wallet.downloadRemain;
+        const user = getUser(uid);
+        if (!Array.isArray(user.downloadRecords)) user.downloadRecords = [];
+        user.downloadRecords.unshift({ at: new Date().toISOString(), record: body && body.record || body || null });
+        if (user.downloadRecords.length > 100) user.downloadRecords.length = 100;
+        saveAppState();
+        console.log('[download-use]', uid, 'ok', wallet.downloadRemain, JSON.stringify(body || {}).slice(0, 200));
+        sendJson(request, response, 200, encryptedResponse({ status: 1, msg: '成功', remainDownloadCount: wallet.downloadRemain, todayDownloadCount: wallet.downloadRemain, downloadCount: wallet.downloadRemain }));
+      }).catch(() => sendEncrypted(request, response, { status: 1, msg: '成功' }));
+      return;
+    }
+
+    if (pathname === '/api/app/media/drama/download/authorize' || pathname === '/media/drama/download/authorize') {
+      readJsonBody(request).then(async (body) => {
+        const uid = Number((body && body.uid) || searchParams.get('uid') || DEFAULT_UID);
+        const contentId = String((body && (body.contentId || body.contentID || body.videoId || body.videoID || body.id || body.vid)) || '').trim();
+        const mediaId = String((body && (body.mediaId || body.mediaID || body.dramaId || body.dramaID)) || '').trim();
+        console.log('[drama-authorize]', uid, contentId || '-', mediaId || '-', JSON.stringify(body || {}).slice(0, 220));
+        const unlocked = Boolean(contentId) && isDramaContentUnlocked(uid, contentId);
+        if (!unlocked && !isVipActive(uid) && !isPresaleOpened(uid)) {
+          sendJson(request, response, 200, encryptedResponse({ status: 400, msg: '请先开通会员或解锁本剧' }));
+          return;
+        }
+        let info = contentId ? mediaContentCache.get(contentId) : null;
+        if (!info && contentId && readOfficialToken()) {
+          try {
+            info = await officialApiJson(`/api/app/media_content/info?id=${encodeURIComponent(contentId)}`);
+            if (info && typeof info === 'object') {
+              mediaContentCache.set(contentId, info);
+              if (mediaContentCache.size > 300) mediaContentCache.delete(mediaContentCache.keys().next().value);
+            }
+          } catch {}
+        }
+        const stored = (contentId && getUser(uid).dramaUnlocks[contentId]) || {};
+        const source = String(stored.videoUrl || stored.h265Url || (info && (info.videoUrl || info.previewVideoUrl)) || '').trim();
+        if (contentId && source) {
+          playbackInfoCache.set(contentId, { sourceURL: source, freeTime: 0 });
+          if (playbackInfoCache.size > 300) playbackInfoCache.delete(playbackInfoCache.keys().next().value);
+        }
+        const template = HOME_VIDEOS.find((item) => item && item.id && !String(item.id).startsWith('local-video')) || HOME_VIDEOS[0] || {};
+        const videoId = contentId || mediaId;
+        if (!videoId) {
+          sendJson(request, response, 200, encryptedResponse({ status: 400, msg: '视频信息异常，请重试' }));
+          return;
+        }
+        const video = {
+          ...template,
+          id: videoId,
+          title: String((info && (info.name || info.title)) || stored.title || template.title || '短剧'),
+          playTime: Number((info && info.playTime) || stored.playTime || template.playTime || 0),
+          cover: String((info && info.cover) || stored.cover || template.cover || ''),
+          downloadAllow: 1,
+        };
+        sendJson(request, response, 200, encryptedResponse(withLocalPlayback(video, uid)));
+      }).catch(() => sendJson(request, response, 200, encryptedResponse({ status: 400, msg: '视频信息异常，请重试' })));
+      return;
+    }
+
+    if (pathname === '/api/app/mine/feedback' || pathname === '/api/app/mine/publish/delete' || pathname === '/api/app/mine/mobileLoginOnly') {
       sendEncrypted(request, response, {});
       return;
     }
