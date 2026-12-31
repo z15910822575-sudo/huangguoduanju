@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>黄果短剧后台管理</title>
+<style>
+*{box-sizing:border-box}
+:root{--bg:#f5f7fb;--card:#fff;--text:#1c2434;--muted:#6b7280;--line:#e5e7eb;--primary:#111827;--accent:#2563eb;--green:#059669;--red:#dc2626;--amber:#d97706;--side:#0f172a}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text);font-size:14px}
+button,input,select,textarea{font:inherit}
+button{cursor:pointer}
+.hidden{display:none!important}
+.login-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at 20% 20%,#1e293b,#0f172a 60%)}
+.login-card{width:360px;max-width:calc(100vw - 32px);background:#fff;border-radius:18px;padding:30px 26px;box-shadow:0 20px 60px rgba(0,0,0,.35)}
+.login-card h1{margin:0 0 6px;font-size:22px}
+.login-card p{margin:0 0 20px;color:var(--muted);font-size:13px}
+.field{margin-bottom:14px}
+.field label{display:block;font-size:12px;color:var(--muted);margin-bottom:6px}
+.field input,.field select,.field textarea{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;outline:none;background:#fff}
+.field input:focus,.field select:focus,.field textarea:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(37,99,235,.1)}
+.btn{border:0;border-radius:8px;padding:9px 14px;background:var(--accent);color:#fff;font-weight:600}
+.btn:hover{filter:brightness(.95)}
+.btn.block{width:100%;padding:11px}
+.btn.secondary{background:#eef2ff;color:var(--accent)}
+.btn.dark{background:var(--primary)}
+.btn.danger{background:#fee2e2;color:var(--red)}
+.btn.ok{background:#d1fae5;color:var(--green)}
+.btn.sm{padding:5px 9px;font-size:12px;border-radius:6px}
+.error{color:var(--red);font-size:13px;min-height:18px;margin-bottom:6px}
+.layout{display:flex;min-height:100vh}
+.sidebar{width:218px;background:var(--side);color:#cbd5e1;padding:18px 12px;display:flex;flex-direction:column;flex-shrink:0}
+.brand{padding:6px 10px 18px;font-weight:800;color:#fff;font-size:17px;letter-spacing:.5px}
+.brand small{display:block;font-weight:400;color:#94a3b8;font-size:11px;margin-top:3px}
+.nav{display:flex;flex-direction:column;gap:4px}
+.nav button{text-align:left;background:transparent;color:#cbd5e1;border:0;padding:10px 12px;border-radius:8px;font-size:13px}
+.nav button:hover{background:#1e293b;color:#fff}
+.nav button.active{background:#2563eb;color:#fff;font-weight:600}
+.side-foot{margin-top:auto;padding:10px;color:#64748b;font-size:11px;line-height:1.6}
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+.topbar{background:#fff;border-bottom:1px solid var(--line);padding:14px 22px;display:flex;align-items:center;justify-content:space-between;gap:10px}
+.topbar h1{font-size:18px;margin:0}
+.user-box{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:13px}
+.content{padding:20px 22px 40px;max-width:1500px;width:100%}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:18px}
+.stat{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.stat .label{color:var(--muted);font-size:12px}
+.stat .value{font-size:24px;font-weight:800;margin-top:6px}
+.stat .sub{font-size:11px;color:var(--muted);margin-top:4px}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:16px}
+.card h3{font-size:14px;margin:0 0 12px}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+.toolbar input,.toolbar select{padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;outline:none}
+.toolbar input{min-width:210px}
+.table-wrap{overflow:auto}
+table{width:100%;border-collapse:collapse;white-space:nowrap}
+th,td{padding:9px 10px;border-bottom:1px solid #f0f2f5;text-align:left;font-size:12.5px;vertical-align:middle}
+th{color:var(--muted);font-weight:600;background:#fafbfc;position:sticky;top:0}
+tr:hover td{background:#fafcff}
+td.wrap{white-space:normal;max-width:320px;word-break:break-all}
+.tag{display:inline-block;padding:2px 7px;border-radius:999px;font-size:11px;font-weight:600}
+.tag.green{background:#d1fae5;color:#047857}.tag.gray{background:#f1f5f9;color:#475569}.tag.red{background:#fee2e2;color:#b91c1c}.tag.amber{background:#fef3c7;color:#b45309}.tag.blue{background:#dbeafe;color:#1d4ed8}
+.pager{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:10px;color:var(--muted);font-size:12px}
+.empty{padding:28px;text-align:center;color:var(--muted)}
+.muted{color:var(--muted)}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.kv{display:grid;grid-template-columns:110px 1fr;gap:6px 10px;font-size:12.5px}
+.kv .k{color:var(--muted)}
+.modal-mask{position:fixed;inset:0;background:rgba(15,23,42,.55);display:flex;align-items:center;justify-content:center;z-index:50;padding:16px}
+.modal{background:#fff;border-radius:14px;width:920px;max-width:100%;max-height:92vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 70px rgba(0,0,0,.3)}
+.modal-head{padding:14px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between}
+.modal-head h3{margin:0;font-size:16px}
+.modal-body{padding:16px 18px;overflow:auto}
+.close-x{border:0;background:#f1f5f9;border-radius:8px;width:30px;height:30px;font-size:16px}
+.section-title{font-size:13px;font-weight:700;margin:16px 0 8px;padding-top:12px;border-top:1px solid var(--line)}
+.section-title:first-child{margin-top:0;padding-top:0;border-top:0}
+.form-row{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;align-items:end}
+.form-row label{display:block;font-size:11px;color:var(--muted);margin-bottom:4px}
+.form-row input,.form-row select{padding:8px 9px;border:1px solid var(--line);border-radius:7px;width:100%}
+.actions{display:flex;gap:6px;flex-wrap:wrap}
+.toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%) translateY(20px);background:#111827;color:#fff;padding:10px 18px;border-radius:999px;font-size:13px;opacity:0;pointer-events:none;transition:.2s;z-index:99}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+pre.json{background:#0f172a;color:#e2e8f0;border-radius:8px;padding:10px;font-size:11px;overflow:auto;max-height:220px;margin:8px 0}
+@media(max-width:900px){
+.layout{flex-direction:column}
+.sidebar{width:100%;padding:10px}
+.brand{padding:4px 8px 10px}
+.nav{flex-direction:row;overflow:auto;padding-bottom:4px}
+.nav button{white-space:nowrap;padding:8px 10px}
+.side-foot{display:none}
+.content{padding:14px}
+.form-row{grid-template-columns:1fr 1fr}
+.grid2{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+<div id="loginView" class="login-wrap">
+  <form id="loginForm" class="login-card">
+    <h1>黄果短剧后台</h1>
+    <p>内容、用户、会员、订单与运营管理</p>
+    <div class="field"><label>管理员账号</label><input id="loginUser" autocomplete="username" placeholder="请输入账号"></div>
+    <div class="field"><label>密码</label><input id="loginPass" type="password" autocomplete="current-password" placeholder="请输入密码"></div>
+    <div id="loginError" class="error"></div>
+    <button class="btn block" type="submit">登录后台</button>
+  </form>
+</div>
+
+<div id="appView" class="layout hidden">
+  <aside class="sidebar">
+    <div class="brand">黄果短剧后台<small>HG DRAMA ADMIN</small></div>
+    <nav class="nav" id="nav">
+      <button data-tab="overview" class="active">概览</button>
+      <button data-tab="users">用户管理</button>
+      <button data-tab="orders">订单管理</button>
+      <button data-tab="transactions">资金流水</button>
+      <button data-tab="withdrawals">提现审核</button>
+      <button data-tab="community">社区与反馈</button>
+      <button data-tab="redeem">兑换码</button>
+      <button data-tab="content">内容与系统</button>
+      <button data-tab="audit">操作审计</button>
+    </nav>
+    <div class="side-foot">所有后台修改直接作用于线上服务状态，操作会写入审计记录。</div>
+  </aside>
+  <main class="main">
+    <header class="topbar">
+      <h1 id="pageTitle">概览</h1>
+      <div class="user-box"><span id="adminName"></span><button id="logoutBtn" class="btn sm danger">退出登录</button></div>
+    </header>
+    <section id="content" class="content"></section>
+  </main>
+</div>
+<div id="modalRoot"></div>
+<div id="toast" class="toast"></div>
+
+<script>
+const state = { token: localStorage.getItem('hg_admin_token') || '', user: '', tab: 'overview', page: 1, keyword: '', vip: 'all', type: '', status: '', communityTab: 'posts', txPage: 1 };
+const titles = { overview:'概览', users:'用户管理', orders:'订单管理', transactions:'资金流水', withdrawals:'提现审核', community:'社区与反馈', redeem:'兑换码', content:'内容与系统', audit:'操作审计' };
+
+function $(id){ return document.getElementById(id); }
+function esc(v){ return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function fmtTime(v){ if(!v) return '-'; const d = new Date(v); if(isNaN(d.getTime())) return esc(v); return d.toLocaleString('zh-CN',{hour12:false}); }
+function fmtMoney(v){ const n = Number(v || 0); return '¥' + (n / 100).toFixed(2); }
+function toast(msg){ const t=$('toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(t._timer); t._timer=setTimeout(()=>t.classList.remove('show'),2200); }
+async function api(path, opts={}){
+  const headers = { 'Content-Type':'application/json' };
+  if(state.token) headers.Authorization = 'Bearer ' + state.token;
+  const res = await fetch(path, { method: opts.method || 'GET', headers, body: opts.body ? JSON.stringify(opts.body) : undefined });
+  let json = {};
+  try { json = await res.json(); } catch {}
+  if(res.status === 401 && path !== '/api/admin/login'){ doLogout(); throw new Error('登录已过期，请重新登录'); }
+  if(!res.ok || json.success === false) throw new Error(json.msg || '请求失败');
+  return json.data;
+}
+function tag(text, color){ return '<span class="tag '+color+'">'+esc(text)+'</span>'; }
+function pagerHtml(data){
+  const total = Number(data.total || 0), page = Number(data.page || 1), hasNext = Boolean(data.hasNext);
+  return '<div class="pager"><span>共 '+total+' 条，第 '+page+' 页</span><button class="btn sm secondary" data-page="'+(page-1)+'" '+(page<=1?'disabled':'')+'>上一页</button><button class="btn sm secondary" data-page="'+(page+1)+'" '+(!hasNext?'disabled':'')+'>下一页</button></div>';
+}
+function bindPager(root, handler){
+  root.querySelectorAll('[data-page]').forEach(el => el.addEventListener('click', () => { if(!el.disabled) handler(Number(el.dataset.page)); }));
+}
+
+document.getElementById('nav').addEventListener('click', e => {
+  const btn = e.target.closest('button[data-tab]');
+  if(!btn) return;
+  state.tab = btn.dataset.tab; state.page = 1; state.keyword = '';
+  document.querySelectorAll('#nav button').forEach(x => x.classList.toggle('active', x === btn));
+  renderTab();
+});
+$('logoutBtn').addEventListener('click', doLogout);
+$('loginForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('loginError').textContent = '';
+  try {
+    const data = await api('/api/admin/login', { method:'POST', body:{ username:$('loginUser').value.trim(), password:$('loginPass').value } });
+    state.token = data.token; state.user = data.user;
+    localStorage.setItem('hg_admin_token', data.token);
+    enterApp();
+  } catch(err) { $('loginError').textContent = err.message; }
+});
+async function doLogout(){
+  try { if(state.token) await fetch('/api/admin/logout', { method:'POST', headers:{ Authorization:'Bearer '+state.token } }); } catch {}
+  state.token = ''; state.user = '';
+  localStorage.removeItem('hg_admin_token');
+  $('appView').classList.add('hidden'); $('loginView').classList.remove('hidden');
+  $('modalRoot').innerHTML = '';
+}
+function enterApp(){
+  $('loginView').classList.add('hidden'); $('appView').classList.remove('hidden');
+  $('adminName').textContent = '管理员：' + (state.user || 'admin');
+  renderTab();
+}
+async function init(){
+  if(!state.token) return;
+  try { const me = await api('/api/admin/me'); state.user = me.user; enterApp(); }
+  catch { doLogout(); }
+}
+
+async function renderTab(){
+  $('pageTitle').textContent = titles[state.tab] || '后台管理';
+  const box = $('content');
+  box.innerHTML = '<div class="empty">加载中...</div>';
+  try {
+    if(state.tab === 'overview') await renderOverview(box);
+    else if(state.tab === 'users') await renderUsers(box);
+    else if(state.tab === 'orders') await renderOrders(box);
+    else if(state.tab === 'transactions') await renderTransactions(box);
+    else if(state.tab === 'withdrawals') await renderWithdrawals(box);
+    else if(state.tab === 'community') await renderCommunity(box);
+    else if(state.tab === 'redeem') await renderRedeem(box);
+    else if(state.tab === 'content') await renderContent(box);
+    else if(state.tab === 'audit') await renderAudit(box);
+  } catch(err){ box.innerHTML = '<div class="card"><div class="error">加载失败：'+esc(err.message)+'</div></div>'; }
+}
+
+async function renderOverview(box){
+  const d = await api('/api/admin/overview');
+  const cards = [
+    ['用户总数', d.users, '今日新增 '+d.todayUsers],
+    ['有效会员', d.vipUsers, '会员占比 '+(d.users?Math.round(d.vipUsers/d.users*100):0)+'%'],
+    ['金币总量', d.totalCoins, '积分总量 '+d.totalIntegral],
+    ['订单总数', d.orders, '已支付 '+d.paidOrders+' · '+fmtMoney(d.totalMoney)],
+    ['提现申请', d.withdrawals, '待处理 '+d.pendingWithdrawals],
+    ['社区内容', d.posts, '评论 '+d.comments],
+    ['反馈记录', d.feedback, '待处理 '+d.pendingFeedback],
+    ['兑换码', d.redeemCodes, '状态文件 '+(d.stateSize?((d.stateSize/1024).toFixed(0)+' KB'):'-')],
+  ].map(x => '<div class="stat"><div class="label">'+esc(x[0])+'</div><div class="value">'+esc(x[1])+'</div><div class="sub">'+esc(x[2])+'</div></div>').join('');
+  const usersRows = (d.recentUsers||[]).map(u => '<tr><td class="mono">'+u.uid+'</td><td>'+esc(u.name)+'</td><td>'+(u.vipActive?tag('VIP'+u.vipLevel,'green'):tag('普通','gray'))+'</td><td>'+u.coins+'</td><td>'+u.integral+'</td><td>'+fmtTime(u.createdAt)+'</td></tr>').join('') || '<tr><td colspan="6" class="empty">暂无用户</td></tr>';
+  const orderRows = (d.recentOrders||[]).map(o => '<tr><td class="mono">'+esc(o.orderId||'-')+'</td><td>'+o.uid+' / '+esc(o.name)+'</td><td>'+esc(o.packageName||o.title||o.typeName||'-')+'</td><td>'+fmtMoney(o.money)+'</td><td>'+fmtTime(o.createdAt)+'</td></tr>').join('') || '<tr><td colspan="5" class="empty">暂无订单</td></tr>';
+  box.innerHTML = '<div class="stats">'+cards+'</div>'
+    + '<div class="grid2"><div class="card"><h3>最近注册用户</h3><div class="table-wrap"><table><thead><tr><th>UID</th><th>昵称</th><th>会员</th><th>金币</th><th>积分</th><th>创建时间</th></tr></thead><tbody>'+usersRows+'</tbody></table></div></div>'
+    + '<div class="card"><h3>最近订单</h3><div class="table-wrap"><table><thead><tr><th>订单号</th><th>用户</th><th>商品</th><th>金额</th><th>时间</th></tr></thead><tbody>'+orderRows+'</tbody></table></div></div></div>'
+    + '<div class="card"><h3>系统信息</h3><div class="kv"><div class="k">状态文件</div><div class="mono">'+esc(d.stateFile||'内存模式')+'</div><div class="k">更新时间</div><div>'+fmtTime(d.updatedAt)+'</div></div></div>';
+}
+
+async function renderUsers(box){
+  const params = new URLSearchParams({ page:String(state.page), pageSize:'20', keyword:state.keyword, vip:state.vip });
+  const d = await api('/api/admin/users?' + params.toString());
+  const rows = d.list.map(u => '<tr><td class="mono">'+u.uid+'</td><td>'+esc(u.name)+'</td><td>'+esc(u.mobile||'-')+'</td><td>'+(u.vipActive?tag(u.vipName||('VIP'+u.vipLevel),'green'):tag('非会员','gray'))+'</td><td>'+esc(u.vipExpireAt?fmtTime(u.vipExpireAt):'-')+'</td><td>'+u.coins+'</td><td>'+u.integral+'</td><td>'+u.downloadCount+'</td><td>'+u.presaleStatus+'</td><td class="mono">'+esc(u.invitedBy||'-')+'</td><td>'+fmtTime(u.createdAt)+'</td><td><button class="btn sm secondary" data-detail="'+u.uid+'">详情 / 管理</button></td></tr>').join('') || '<tr><td colspan="12" class="empty">没有匹配的用户</td></tr>';
+  box.innerHTML = '<div class="card"><div class="toolbar"><input id="userKeyword" placeholder="搜索 UID / 昵称 / 手机号 / 邀请码" value="'+esc(state.keyword)+'"><select id="userVip"><option value="all">全部用户</option><option value="vip">仅有效会员</option><option value="normal">仅非会员</option></select><button id="userSearch" class="btn">搜索</button></div>'
+    + '<div class="table-wrap"><table><thead><tr><th>UID</th><th>昵称</th><th>手机号</th><th>会员</th><th>会员到期</th><th>金币</th><th>积分</th><th>下载数</th><th>预售</th><th>邀请人</th><th>注册时间</th><th>操作</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+pagerHtml(d)+'</div>';
+  $('userVip').value = state.vip;
+  $('userSearch').onclick = () => { state.keyword = $('userKeyword').value.trim(); state.vip = $('userVip').value; state.page = 1; renderTab(); };
+  $('userKeyword').addEventListener('keydown', e => { if(e.key === 'Enter') $('userSearch').click(); });
+  bindPager(box, p => { state.page = p; renderTab(); });
+  box.querySelectorAll('[data-detail]').forEach(btn => btn.addEventListener('click', () => openUserModal(Number(btn.dataset.detail))));
+}
+
+function closeModal(){ $('modalRoot').innerHTML = ''; }
+async function openUserModal(uid){
+  $('modalRoot').innerHTML = '<div class="modal-mask"><div class="modal"><div class="modal-head"><h3>用户详情</h3><button class="close-x" id="modalClose">×</button></div><div class="modal-body"><div class="empty">加载中...</div></div></div></div>';
+  $('modalClose').onclick = closeModal;
+  $('modalRoot').querySelector('.modal-mask').addEventListener('click', e => { if(e.target.classList.contains('modal-mask')) closeModal(); });
+  try {
+    const d = await api('/api/admin/user?uid=' + uid);
+    const u = d.user;
+    const vipText = u.vipActive ? ((u.vipName||('VIP'+u.vipLevel))+'（等级 '+u.vipLevel+'，到期 '+fmtTime(u.vipExpireAt)+'）') : '非会员';
+    const body = $('modalRoot').querySelector('.modal-body');
+    body.innerHTML = '<div class="section-title">基础信息</div><div class="grid2"><div class="kv">'
+      + '<div class="k">UID</div><div class="mono">'+u.uid+'</div><div class="k">昵称</div><div>'+esc(u.name)+'</div><div class="k">手机号</div><div>'+esc(u.mobile||'-')+'</div><div class="k">邮箱</div><div>'+esc(u.email||'-')+'</div><div class="k">注册时间</div><div>'+fmtTime(u.createdAt)+'</div><div class="k">邀请码</div><div class="mono">'+esc(u.myInviteCode||'-')+'</div><div class="k">绑定邀请人</div><div class="mono">'+esc(u.invitedBy||'-')+'</div></div>'
+      + '<div class="kv"><div class="k">会员</div><div>'+esc(vipText)+'</div><div class="k">金币</div><div>'+u.wallet.amount+'（冻结 '+u.wallet.freezeAmount+'）</div><div class="k">积分</div><div>'+u.wallet.integral+'</div><div class="k">下载额度</div><div>'+u.wallet.downloadCount+' / 剩余 '+u.wallet.downloadRemain+'</div><div class="k">预售状态</div><div>'+u.presaleStatus+'</div><div class="k">统计</div><div class="muted">解锁视频 '+u.stats.unlocks+' · 收藏 '+u.stats.collects+' · 关注 '+u.stats.follows+' · 书架 '+u.stats.mediaBookshelf+' · 订单 '+u.orderCount+'</div></div></div>'
+      + '<div class="section-title">余额调整（正数增加，负数扣减）</div><div class="form-row"><div><label>金币</label><input id="adjCoins" type="number" value="0"></div><div><label>积分</label><input id="adjIntegral" type="number" value="0"></div><div><label>下载额度</label><input id="adjDownload" type="number" value="0"></div><div><button class="btn" id="adjBtn">提交调整</button></div></div>'
+      + '<div class="section-title">会员设置</div><div class="form-row"><div><label>等级</label><input id="vipLevel" type="number" min="1" max="99" value="'+(u.vipLevel||1)+'"></div><div><label>有效天数</label><input id="vipDays" type="number" min="1" max="99999" value="30"></div><div><label>会员名称</label><input id="vipName" value="'+esc(u.vipName||'VIP会员')+'"></div><div class="actions"><button class="btn" id="vipSaveBtn">保存会员</button><button class="btn danger" id="vipCloseBtn">关闭会员</button></div></div><div class="muted" style="margin-top:6px;font-size:11.5px">有效期从当前时间起算；99999 天等同永久卡。</div>'
+      + '<div class="section-title">资料与其他操作</div><div class="form-row"><div><label>昵称</label><input id="pfName" value="'+esc(u.profile.name||'')+'"></div><div><label>手机号</label><input id="pfMobile" value="'+esc(u.profile.mobile||'')+'"></div><div><label>预售状态</label><select id="presaleSel"><option value="0">0 未购买</option><option value="1">1 已购卡</option><option value="2">2 已开启</option></select></div><div class="actions"><button class="btn secondary" id="pfSaveBtn">保存资料</button><button class="btn secondary" id="presaleBtn">保存预售</button></div></div>'
+      + '<div class="form-row" style="margin-top:8px"><div style="grid-column:1/4"><label>个人简介</label><input id="pfSummary" value="'+esc(u.profile.summary||'')+'"></div><div class="actions"><button class="btn danger" id="unbindBtn">解除邀请绑定</button></div></div>'
+      + '<div class="section-title">最近订单</div><div class="table-wrap"><table><thead><tr><th>订单号</th><th>商品</th><th>金币</th><th>金额</th><th>状态</th><th>时间</th></tr></thead><tbody>'
+      + ((u.orders||[]).map(o => '<tr><td class="mono">'+esc(o.orderId||'-')+'</td><td>'+esc(o.packageName||o.title||'-')+'</td><td>'+esc(o.coins||0)+'</td><td>'+fmtMoney(o.money)+'</td><td>'+esc(o.status)+'</td><td>'+fmtTime(o.createdAt)+'</td></tr>').join('') || '<tr><td colspan="6" class="empty">暂无订单</td></tr>')
+      + '</tbody></table></div>'
+      + '<div class="section-title">最近流水</div><div class="table-wrap"><table><thead><tr><th>类型</th><th>说明</th><th>金币</th><th>积分</th><th>金额</th><th>时间</th></tr></thead><tbody>'
+      + ((u.transactions||[]).map(t => '<tr><td>'+esc(t.type||'-')+'</td><td>'+esc(t.title||t.videoId||t.orderId||'-')+'</td><td>'+esc(t.coins||0)+'</td><td>'+esc(t.integral||0)+'</td><td>'+fmtMoney(t.money)+'</td><td>'+fmtTime(t.at)+'</td></tr>').join('') || '<tr><td colspan="6" class="empty">暂无流水</td></tr>')
+      + '</tbody></table></div>';
+    $('presaleSel').value = String(u.presaleStatus || 0);
+    const doUpdate = async (payload, msg) => {
+      try { await api('/api/admin/user/update', { method:'POST', body:{ uid, ...payload } }); toast(msg); await openUserModal(uid); if(state.tab === 'users') renderTab(); }
+      catch(err){ toast(err.message); }
+    };
+    $('adjBtn').onclick = () => doUpdate({ action:'adjustWallet', deltaCoins:Number($('adjCoins').value)||0, deltaIntegral:Number($('adjIntegral').value)||0, deltaDownload:Number($('adjDownload').value)||0 }, '余额已调整');
+    $('vipSaveBtn').onclick = () => doUpdate({ action:'setVip', level:Number($('vipLevel').value)||1, days:Number($('vipDays').value)||30, name:$('vipName').value.trim() }, '会员已保存');
+    $('vipCloseBtn').onclick = () => { if(confirm('确定关闭该用户的会员吗？')) doUpdate({ action:'setVip', disable:true }, '会员已关闭'); };
+    $('pfSaveBtn').onclick = () => doUpdate({ action:'updateProfile', name:$('pfName').value.trim(), mobile:$('pfMobile').value.trim(), summary:$('pfSummary').value.trim() }, '资料已保存');
+    $('presaleBtn').onclick = () => doUpdate({ action:'setPresale', status:Number($('presaleSel').value)||0 }, '预售状态已保存');
+    $('unbindBtn').onclick = () => { if(confirm('确定解除该用户的邀请绑定吗？')) doUpdate({ action:'unbindInvite' }, '已解除邀请绑定'); };
+  } catch(err){
+    $('modalRoot').innerHTML = '<div class="modal-mask"><div class="modal"><div class="modal-head"><h3>用户详情</h3><button class="close-x" onclick="closeModal()">×</button></div><div class="modal-body"><div class="error">'+esc(err.message)+'</div></div></div></div>';
+  }
+}
+
+async function renderOrders(box){
+  const params = new URLSearchParams({ page:String(state.page), pageSize:'20', keyword:state.keyword });
+  const d = await api('/api/admin/orders?' + params.toString());
+  const rows = d.list.map(o => '<tr><td class="mono">'+esc(o.orderId||'-')+'</td><td>'+o.uid+' / '+esc(o.name||'')+'</td><td>'+esc(o.packageName||o.title||o.typeName||'-')+'</td><td>'+esc(o.packageId||'-')+'</td><td>'+esc(o.coins||0)+'</td><td>'+fmtMoney(o.money)+'</td><td>'+esc(o.status)+' / '+esc(o.payStatus)+'</td><td>'+fmtTime(o.createdAt)+'</td></tr>').join('') || '<tr><td colspan="8" class="empty">暂无订单</td></tr>';
+  box.innerHTML = '<div class="card"><div class="toolbar"><input id="orderKeyword" placeholder="订单号 / 用户 / 商品" value="'+esc(state.keyword)+'"><button id="orderSearch" class="btn">搜索</button></div><div class="table-wrap"><table><thead><tr><th>订单号</th><th>用户</th><th>商品</th><th>套餐 ID</th><th>金币</th><th>金额</th><th>状态 / 支付</th><th>时间</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+pagerHtml(d)+'</div>';
+  $('orderSearch').onclick = () => { state.keyword = $('orderKeyword').value.trim(); state.page = 1; renderTab(); };
+  bindPager(box, p => { state.page = p; renderTab(); });
+}
+
+async function renderTransactions(box){
+  const params = new URLSearchParams({ page:String(state.page), pageSize:'30', keyword:state.keyword, type:state.type });
+  const d = await api('/api/admin/transactions?' + params.toString());
+  const rows = d.list.map(t => '<tr><td>'+t.uid+' / '+esc(t.name||'')+'</td><td>'+tag(t.type||'-', t.type==='recharge'?'green':t.type==='watch'?'amber':t.type==='admin_adjust'?'blue':'gray')+'</td><td>'+esc(t.title||t.videoId||t.packageId||'-')+'</td><td>'+esc(t.coins||0)+'</td><td>'+esc(t.integral||0)+'</td><td>'+fmtMoney(t.money)+'</td><td>'+fmtTime(t.at)+'</td></tr>').join('') || '<tr><td colspan="7" class="empty">暂无流水</td></tr>';
+  box.innerHTML = '<div class="card"><div class="toolbar"><input id="txKeyword" placeholder="用户 / 说明 / 视频 ID / 订单号" value="'+esc(state.keyword)+'"><select id="txType"><option value="">全部类型</option><option value="recharge">recharge</option><option value="watch">watch</option><option value="checkin">checkin</option><option value="reward">reward</option><option value="withdraw">withdraw</option><option value="admin_adjust">admin_adjust</option></select><button id="txSearch" class="btn">搜索</button></div><div class="table-wrap"><table><thead><tr><th>用户</th><th>类型</th><th>说明</th><th>金币</th><th>积分</th><th>金额</th><th>时间</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+pagerHtml(d)+'</div>';
+  $('txType').value = state.type;
+  $('txSearch').onclick = () => { state.keyword = $('txKeyword').value.trim(); state.type = $('txType').value; state.page = 1; renderTab(); };
+  bindPager(box, p => { state.page = p; renderTab(); });
+}
+
+async function renderWithdrawals(box){
+  const params = new URLSearchParams({ page:String(state.page), pageSize:'20', keyword:state.keyword, status:state.status });
+  const d = await api('/api/admin/withdrawals?' + params.toString());
+  const rows = d.list.map(w => '<tr><td class="mono">'+esc(w.id||w.orderId||'-')+'</td><td>'+w.uid+' / '+esc(w.name||'')+'</td><td>'+esc(w.account||'-')+'</td><td>'+fmtMoney(w.money||w.amount)+'</td><td>'+(Number(w.status)===1?tag('处理中','amber'):Number(w.status)===2?tag('已完成','green'):tag('已拒绝','red'))+'</td><td>'+fmtTime(w.createdAt)+'</td><td class="actions">'+(Number(w.status)===1?'<button class="btn sm ok" data-wd="2" data-uid="'+w.uid+'" data-id="'+esc(w.id||w.orderId)+'">通过</button><button class="btn sm danger" data-wd="3" data-uid="'+w.uid+'" data-id="'+esc(w.id||w.orderId)+'">拒绝</button>':'<span class="muted">'+esc(w.processedBy||'-')+' '+fmtTime(w.processedAt)+'</span>')+'</td></tr>').join('') || '<tr><td colspan="7" class="empty">暂无提现记录</td></tr>';
+  box.innerHTML = '<div class="card"><div class="toolbar"><input id="wdKeyword" placeholder="订单号 / 用户 / 账号" value="'+esc(state.keyword)+'"><select id="wdStatus"><option value="">全部状态</option><option value="1">处理中</option><option value="2">已完成</option><option value="3">已拒绝</option></select><button id="wdSearch" class="btn">搜索</button></div><div class="table-wrap"><table><thead><tr><th>提现单号</th><th>用户</th><th>收款账号</th><th>金额</th><th>状态</th><th>申请时间</th><th>操作</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+pagerHtml(d)+'</div>';
+  $('wdStatus').value = state.status;
+  $('wdSearch').onclick = () => { state.keyword = $('wdKeyword').value.trim(); state.status = $('wdStatus').value; state.page = 1; renderTab(); };
+  bindPager(box, p => { state.page = p; renderTab(); });
+  box.querySelectorAll('[data-wd]').forEach(btn => btn.addEventListener('click', async () => {
+    const status = Number(btn.dataset.wd);
+    if(!confirm(status === 2 ? '确认通过该提现申请？' : '确认拒绝该提现申请？')) return;
+    try { await api('/api/admin/withdrawal/update', { method:'POST', body:{ uid:Number(btn.dataset.uid), id:btn.dataset.id, status } }); toast('提现状态已更新'); renderTab(); }
+    catch(err){ toast(err.message); }
+  }));
+}
+
+async function renderCommunity(box){
+  const params = new URLSearchParams({ tab:state.communityTab, page:String(state.page), pageSize:'20', keyword:state.keyword });
+  const d = await api('/api/admin/community?' + params.toString());
+  let rows = '';
+  if(state.communityTab === 'posts'){
+    rows = d.list.map(p => '<tr><td class="mono">'+esc(p.id||'-')+'</td><td>'+esc(p.uid||'')+' / '+esc(p.name||'')+'</td><td class="wrap">'+esc(p.content||p.title||'-')+'</td><td>'+esc(p.likeCount||0)+'</td><td>'+fmtTime(p.createdAt)+'</td><td><button class="btn sm danger" data-del-post="'+esc(p.id)+'">删除</button></td></tr>').join('') || '<tr><td colspan="6" class="empty">暂无帖子</td></tr>';
+  } else if(state.communityTab === 'comments'){
+    rows = d.list.map(c => '<tr><td class="mono">'+esc(c.id||'-')+'</td><td>'+esc(c.uid||'')+' / '+esc(c.name||'')+'</td><td class="mono">'+esc(c.contentId||'-')+'</td><td class="wrap">'+esc(c.content||'-')+'</td><td>'+fmtTime(c.createdAt)+'</td><td><button class="btn sm danger" data-del-comment="'+esc(c.id)+'">删除</button></td></tr>').join('') || '<tr><td colspan="6" class="empty">暂无评论</td></tr>';
+  } else {
+    rows = d.list.map(f => '<tr><td class="mono">'+esc(f.id||'-')+'</td><td>'+esc(f.uid||'')+'</td><td class="wrap">'+esc(f.content||'-')+'</td><td>'+esc(f.contact||'-')+'</td><td>'+(Number(f.status)===2?tag('已处理','green'):Number(f.status)===3?tag('已忽略','gray'):tag('待处理','amber'))+'</td><td>'+fmtTime(f.createdAt)+'</td><td class="actions"><button class="btn sm ok" data-fb="'+esc(f.id)+'" data-st="2">标记已处理</button><button class="btn sm secondary" data-fb="'+esc(f.id)+'" data-st="1">恢复待处理</button></td></tr>').join('') || '<tr><td colspan="7" class="empty">暂无反馈</td></tr>';
+  }
+  box.innerHTML = '<div class="card"><div class="toolbar"><select id="communityTab"><option value="posts">帖子</option><option value="comments">评论</option><option value="feedback">意见反馈</option></select><input id="communityKeyword" placeholder="关键词 / 用户 ID" value="'+esc(state.keyword)+'"><button id="communitySearch" class="btn">搜索</button></div><div class="table-wrap"><table><thead>'
+    + (state.communityTab === 'posts' ? '<tr><th>帖子 ID</th><th>作者</th><th>内容</th><th>点赞</th><th>时间</th><th>操作</th></tr>' : state.communityTab === 'comments' ? '<tr><th>评论 ID</th><th>用户</th><th>内容 ID</th><th>评论内容</th><th>时间</th><th>操作</th></tr>' : '<tr><th>反馈 ID</th><th>用户</th><th>内容</th><th>联系方式</th><th>状态</th><th>时间</th><th>操作</th></tr>')
+    + '</thead><tbody>'+rows+'</tbody></table></div>'+pagerHtml(d)+'</div>';
+  $('communityTab').value = state.communityTab;
+  $('communityTab').onchange = () => { state.communityTab = $('communityTab').value; state.page = 1; state.keyword = ''; renderTab(); };
+  $('communitySearch').onclick = () => { state.keyword = $('communityKeyword').value.trim(); state.page = 1; renderTab(); };
+  bindPager(box, p => { state.page = p; renderTab(); });
+  box.querySelectorAll('[data-del-post]').forEach(btn => btn.addEventListener('click', async () => {
+    if(!confirm('确认删除该帖子及其评论？')) return;
+    try { await api('/api/admin/post/delete', { method:'POST', body:{ id:btn.dataset.delPost } }); toast('已删除'); renderTab(); } catch(err){ toast(err.message); }
+  }));
+  box.querySelectorAll('[data-del-comment]').forEach(btn => btn.addEventListener('click', async () => {
+    if(!confirm('确认删除该评论？')) return;
+    try { await api('/api/admin/comment/delete', { method:'POST', body:{ id:btn.dataset.delComment } }); toast('已删除'); renderTab(); } catch(err){ toast(err.message); }
+  }));
+  box.querySelectorAll('[data-fb]').forEach(btn => btn.addEventListener('click', async () => {
+    try { await api('/api/admin/feedback/update', { method:'POST', body:{ id:btn.dataset.fb, status:Number(btn.dataset.st) } }); toast('状态已更新'); renderTab(); } catch(err){ toast(err.message); }
+  }));
+}
+
+async function renderRedeem(box){
+  const d = await api('/api/admin/redeem-codes');
+  const rows = d.list.map(c => '<tr><td class="mono">'+esc(c.code)+'</td><td>'+esc(c.type)+'</td><td>'+esc(c.type==='coins'||c.type==='integral'?(c.amount||0):(c.days||0)+' 天')+'</td><td>'+esc(c.title||'')+'</td><td>'+esc(c.desc||'')+'</td><td>'+(c.disabled?tag('已停用','gray'):c.usedBy?tag('已使用 '+c.usedBy,'amber'):tag('可用','green'))+'</td><td class="actions"><button class="btn sm secondary" data-edit-code="'+esc(c.code)+'">编辑</button><button class="btn sm danger" data-del-code="'+esc(c.code)+'">删除</button></td></tr>').join('') || '<tr><td colspan="7" class="empty">暂无兑换码</td></tr>';
+  box.innerHTML = '<div class="card"><h3 id="codeFormTitle">新增兑换码</h3><div class="form-row"><div><label>兑换码</label><input id="codeInput" placeholder="如 NEWYEAR2027"></div><div><label>类型</label><select id="codeType"><option value="coins">金币 coins</option><option value="integral">积分 integral</option><option value="vip">VIP</option><option value="drama_card">短剧卡</option></select></div><div><label>数量（金币/积分）</label><input id="codeAmount" type="number" min="1" value="100"></div><div><label>天数（VIP/短剧卡）</label><input id="codeDays" type="number" min="1" value="1"></div></div><div class="form-row" style="margin-top:8px"><div><label>标题</label><input id="codeTitle" placeholder="如 100金币兑换码"></div><div><label>说明</label><input id="codeDesc" placeholder="可选"></div><div class="actions" style="align-items:center"><label style="display:flex;gap:6px;align-items:center;color:var(--text);font-size:12px"><input id="codeReset" type="checkbox" style="width:auto">重置已使用状态</label></div><div class="actions"><button class="btn" id="codeSaveBtn">保存兑换码</button></div></div></div>'
+    + '<div class="card"><div class="table-wrap"><table><thead><tr><th>兑换码</th><th>类型</th><th>数值</th><th>标题</th><th>说明</th><th>状态</th><th>操作</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>';
+  const byCode = {}; d.list.forEach(c => byCode[c.code] = c);
+  const fill = (code) => { const c = byCode[code]; if(!c) return; $('codeFormTitle').textContent = '编辑兑换码：'+c.code; $('codeInput').value = c.code; $('codeType').value = c.type; $('codeAmount').value = c.amount || 100; $('codeDays').value = c.days || 1; $('codeTitle').value = c.title || ''; $('codeDesc').value = c.desc || ''; $('codeReset').checked = false; };
+  $('codeSaveBtn').onclick = async () => {
+    try {
+      await api('/api/admin/redeem-code/save', { method:'POST', body:{ code:$('codeInput').value.trim(), type:$('codeType').value, amount:Number($('codeAmount').value)||0, days:Number($('codeDays').value)||1, title:$('codeTitle').value.trim(), desc:$('codeDesc').value.trim(), resetUsed:$('codeReset').checked } });
+      toast('兑换码已保存'); renderTab();
+    } catch(err){ toast(err.message); }
+  };
+  box.querySelectorAll('[data-edit-code]').forEach(btn => btn.addEventListener('click', () => fill(btn.dataset.editCode)));
+  box.querySelectorAll('[data-del-code]').forEach(btn => btn.addEventListener('click', async () => {
+    if(!confirm('确认删除兑换码 '+btn.dataset.delCode+' ？')) return;
+    try { await api('/api/admin/redeem-code/delete', { method:'POST', body:{ code:btn.dataset.delCode } }); toast('已删除'); renderTab(); } catch(err){ toast(err.message); }
+  }));
+}
+
+async function renderContent(box){
+  const d = await api('/api/admin/content');
+  const rows = d.localVideos.map(v => '<tr><td class="mono">'+esc(v.id)+'</td><td>'+esc(v.title||'-')+'</td><td>'+esc(v.playTime||0)+'s</td><td>'+esc(v.playCount||0)+'</td><td>'+esc(v.publisher||'-')+'</td><td class="mono">'+esc(v.sourceURL||'-')+'</td></tr>').join('') || '<tr><td colspan="6" class="empty">暂无本地内容</td></tr>';
+  box.innerHTML = '<div class="card"><h3>内容说明</h3><div class="muted">'+esc(d.mediaNote||'')+'</div></div>'
+    + '<div class="card"><h3>本地测试视频（'+d.localVideoCount+'）</h3><div class="table-wrap"><table><thead><tr><th>ID</th><th>标题</th><th>时长</th><th>播放</th><th>发布者</th><th>播放地址</th></tr></thead><tbody>'+rows+'</tbody></table></div></div>'
+    + '<div class="card"><h3>本地上传文件统计</h3><div class="kv"><div class="k">文件数量</div><div>'+d.uploadsCount+'</div><div class="k">示例文件</div><div class="mono">'+esc((d.uploads||[]).slice(0,12).map(x=>x.name).join(', ')||'-')+'</div></div></div>';
+}
+
+async function renderAudit(box){
+  const params = new URLSearchParams({ page:String(state.page), pageSize:'50' });
+  const d = await api('/api/admin/audit?' + params.toString());
+  const rows = d.list.map(a => '<tr><td>'+fmtTime(a.at)+'</td><td>'+esc(a.admin||'-')+'</td><td>'+esc(a.action||'-')+'</td><td class="mono">'+esc(a.target||'-')+'</td><td class="wrap mono">'+esc(JSON.stringify(a.detail||{}))+'</td></tr>').join('') || '<tr><td colspan="5" class="empty">暂无操作记录</td></tr>';
+  box.innerHTML = '<div class="card"><div class="table-wrap"><table><thead><tr><th>时间</th><th>管理员</th><th>操作</th><th>对象</th><th>详情</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+pagerHtml(d)+'</div>';
+  bindPager(box, p => { state.page = p; renderTab(); });
+}
+
+init();
+</script>
+</body>
+</html>

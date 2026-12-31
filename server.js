@@ -1807,6 +1807,625 @@ function sendEncrypted(request, response, data) {
   sendJson(request, response, 200, encryptedResponse(data));
 }
 
+const ADMIN_USER = process.env.HG_ADMIN_USER || 'admin';
+const ADMIN_PASSWORD = process.env.HG_ADMIN_PASSWORD || 'HgAdmin@2026';
+const ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const adminSessions = new Map();
+const adminLoginAttempts = new Map();
+
+function sendAdminJson(request, response, status, payload) {
+  const body = Buffer.from(JSON.stringify(payload));
+  response.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': body.length,
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+  });
+  response.end(request.method === 'HEAD' ? undefined : body);
+}
+
+function adminRecordAudit(action, target, detail, adminUser) {
+  if (!Array.isArray(appState.adminAuditLogs)) appState.adminAuditLogs = [];
+  appState.adminAuditLogs.unshift({
+    at: new Date().toISOString(),
+    admin: adminUser || ADMIN_USER,
+    action,
+    target: target ? String(target) : '',
+    detail: detail && typeof detail === 'object' ? detail : { note: String(detail || '') },
+  });
+  if (appState.adminAuditLogs.length > 1000) appState.adminAuditLogs.length = 1000;
+  console.log('[admin-action]', action, target || '');
+}
+
+function adminPasswordMatches(input) {
+  const a = Buffer.from(String(input || ''));
+  const b = Buffer.from(String(ADMIN_PASSWORD || ''));
+  if (a.length !== b.length) return false;
+  try { return crypto.timingSafeEqual(a, b); } catch { return false; }
+}
+
+function adminAuth(request) {
+  const authHeader = String(request.headers.authorization || '');
+  const token = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : String(request.headers['x-admin-token'] || '').trim();
+  if (!token) return null;
+  const session = adminSessions.get(token);
+  if (!session) return null;
+  if (session.expiresAt <= Date.now()) {
+    adminSessions.delete(token);
+    return null;
+  }
+  session.expiresAt = Date.now() + ADMIN_SESSION_TTL_MS;
+  return { token, user: session.user, expiresAt: session.expiresAt };
+}
+
+function adminParsePage(searchParams, defaultSize = 20) {
+  const page = Math.max(1, parseInt(searchParams.get('page'), 10) || 1);
+  const pageSize = Math.min(100, Math.max(1, parseInt(searchParams.get('pageSize'), 10) || defaultSize));
+  return { page, pageSize };
+}
+
+function adminPaginate(list, page, pageSize) {
+  const total = list.length;
+  const start = (page - 1) * pageSize;
+  return { list: list.slice(start, start + pageSize), total, page, pageSize, hasNext: start + pageSize < total };
+}
+
+function adminUserSummary(u) {
+  const wallet = (u && u.wallet) || {};
+  const vip = (u && u.vip) || {};
+  const profile = (u && u.profile) || {};
+  const presale = (u && u.presale) || {};
+  const uid = Number((u && u.uid) || 0);
+  const expireAt = Number(vip.expireAt || 0);
+  return {
+    uid,
+    name: profile.name || `用户${uid}`,
+    portrait: profile.portrait || '',
+    mobile: profile.mobile || '',
+    email: profile.email || '',
+    createdAt: u.createdAt || '',
+    updatedAt: u.updatedAt || '',
+    vipActive: Number(vip.level || 0) > 0 && expireAt > Date.now(),
+    vipLevel: Number(vip.level || 0),
+    vipName: vip.name || '',
+    vipExpireAt: expireAt > 0 ? new Date(expireAt).toISOString() : '',
+    coins: Number(wallet.amount || 0),
+    fruitCoin: Number(wallet.fruitCoin || 0),
+    integral: Number(wallet.integral || 0),
+    downloadCount: Number(wallet.downloadCount || 0),
+    downloadRemain: Number(wallet.downloadRemain || 0),
+    presaleStatus: Number(presale.status || 0),
+    invitedBy: u.invitedBy || '',
+    myInviteCode: u.myInviteCode || '',
+    orderCount: Array.isArray(u.orders) ? u.orders.length : 0,
+    transactionCount: Array.isArray(u.transactions) ? u.transactions.length : 0,
+  };
+}
+
+function adminUserDetail(u) {
+  const summary = adminUserSummary(u);
+  const wallet = (u && u.wallet) || {};
+  return {
+    ...summary,
+    profile: (u && u.profile) || {},
+    wallet,
+    vip: (u && u.vip) || {},
+    presale: (u && u.presale) || {},
+    checkin: (u && u.checkin) || {},
+    taskState: (u && u.taskState) || {},
+    invitedBy: u.invitedBy || '',
+    inviterCode: u.inviterCode || '',
+    inviteCode: u.inviteCode || '',
+    invitedAt: u.invitedAt || '',
+    inviteRecords: Array.isArray(u.inviteRecords) ? u.inviteRecords : [],
+    orders: Array.isArray(u.orders) ? u.orders.slice(0, 50) : [],
+    transactions: Array.isArray(u.transactions) ? u.transactions.slice(0, 50) : [],
+    withdrawals: Array.isArray(u.withdrawals) ? u.withdrawals : [],
+    coupons: Array.isArray(u.coupons) ? u.coupons : [],
+    integralRecords: Array.isArray(u.integralRecords) ? u.integralRecords.slice(0, 50) : [],
+    exchangeRecords: Array.isArray(u.exchangeRecords) ? u.exchangeRecords.slice(0, 50) : [],
+    stats: {
+      unlocks: Object.keys(u.unlocks || {}).length,
+      dramaUnlocks: Object.keys(u.dramaUnlocks || {}).length,
+      likes: Object.keys(u.likes || {}).length,
+      collects: Object.keys(u.collects || {}).length,
+      follows: Object.keys(u.follows || {}).length,
+      mediaBookshelf: Object.keys(u.mediaBookshelf || {}).length,
+      mediaBuys: Object.keys(u.mediaBuys || {}).length,
+      feedback: Array.isArray(u.feedback) ? u.feedback.length : 0,
+    },
+  };
+}
+
+function adminAllUsers() {
+  return Object.values(appState.users || {}).filter((u) => u && typeof u === 'object');
+}
+
+function adminAllOrders() {
+  const list = [];
+  for (const u of adminAllUsers()) {
+    const profile = u.profile || {};
+    for (const o of (Array.isArray(u.orders) ? u.orders : [])) {
+      if (!o || typeof o !== 'object') continue;
+      list.push({ ...o, uid: Number(u.uid || 0), name: profile.name || `用户${u.uid}` });
+    }
+  }
+  list.sort((a, b) => new Date(b.createdAt || b.at || 0) - new Date(a.createdAt || a.at || 0));
+  return list;
+}
+
+function adminAllTransactions() {
+  const list = [];
+  for (const u of adminAllUsers()) {
+    const profile = u.profile || {};
+    for (const t of (Array.isArray(u.transactions) ? u.transactions : [])) {
+      if (!t || typeof t !== 'object') continue;
+      list.push({ ...t, uid: Number(u.uid || 0), name: profile.name || `用户${u.uid}` });
+    }
+  }
+  list.sort((a, b) => new Date(b.at || b.createdAt || 0) - new Date(a.at || a.createdAt || 0));
+  return list;
+}
+
+function adminAllWithdrawals() {
+  const list = [];
+  for (const u of adminAllUsers()) {
+    const profile = u.profile || {};
+    for (const w of (Array.isArray(u.withdrawals) ? u.withdrawals : [])) {
+      if (!w || typeof w !== 'object') continue;
+      list.push({ ...w, uid: Number(u.uid || 0), name: profile.name || `用户${u.uid}` });
+    }
+  }
+  list.sort((a, b) => new Date(b.createdAt || b.at || 0) - new Date(a.createdAt || a.at || 0));
+  return list;
+}
+
+async function handleAdminApi(request, response, pathname, searchParams) {
+  const method = request.method || 'GET';
+  const isRead = method === 'GET' || method === 'HEAD';
+
+  if (pathname === '/api/admin/login') {
+    if (method !== 'POST') {
+      request.resume();
+      sendAdminJson(request, response, 405, { success: false, msg: 'method not allowed' });
+      return;
+    }
+    const remoteIp = String((request.socket && request.socket.remoteAddress) || 'unknown');
+    const attempt = adminLoginAttempts.get(remoteIp);
+    if (attempt && attempt.blockedUntil && attempt.blockedUntil > Date.now()) {
+      request.resume();
+      sendAdminJson(request, response, 429, { success: false, msg: '登录失败次数过多，请稍后再试' });
+      return;
+    }
+    let body;
+    try { body = await readJsonBody(request, 8192); } catch { sendAdminJson(request, response, 400, { success: false, msg: '请求格式错误' }); return; }
+    const usernameOK = String((body && body.username) || '') === String(ADMIN_USER);
+    const passwordOK = adminPasswordMatches(body && body.password);
+    if (!usernameOK || !passwordOK) {
+      const count = (attempt && attempt.count || 0) + 1;
+      adminLoginAttempts.set(remoteIp, count >= 5 ? { count, blockedUntil: Date.now() + 10 * 60 * 1000 } : { count, blockedUntil: 0 });
+      console.log('[admin-login] failed', remoteIp, count);
+      sendAdminJson(request, response, 401, { success: false, msg: '账号或密码错误' });
+      return;
+    }
+    adminLoginAttempts.delete(remoteIp);
+    const token = crypto.randomBytes(32).toString('hex');
+    const expiresAt = Date.now() + ADMIN_SESSION_TTL_MS;
+    adminSessions.set(token, { user: String(ADMIN_USER), expiresAt });
+    console.log('[admin-login] ok');
+    sendAdminJson(request, response, 200, { success: true, token, user: String(ADMIN_USER), expiresAt: new Date(expiresAt).toISOString() });
+    return;
+  }
+
+  const auth = adminAuth(request);
+  if (!auth) {
+    request.resume();
+    sendAdminJson(request, response, 401, { success: false, msg: '未登录或登录已过期' });
+    return;
+  }
+
+  if (pathname === '/api/admin/logout') {
+    request.resume();
+    adminSessions.delete(auth.token);
+    sendAdminJson(request, response, 200, { success: true, msg: '已退出' });
+    return;
+  }
+
+  if (pathname === '/api/admin/me') {
+    request.resume();
+    sendAdminJson(request, response, 200, { success: true, data: { user: auth.user, expiresAt: new Date(auth.expiresAt).toISOString() } });
+    return;
+  }
+
+  if (isRead) {
+    if (pathname === '/api/admin/overview') {
+      const users = adminAllUsers();
+      const todayKey = localDateKey(new Date());
+      const orders = adminAllOrders();
+      const transactions = adminAllTransactions();
+      const withdrawals = adminAllWithdrawals();
+      const todayUsers = users.filter((u) => u.createdAt && localDateKey(new Date(u.createdAt)) === todayKey).length;
+      const vipCount = users.filter((u) => adminUserSummary(u).vipActive).length;
+      const totalCoins = users.reduce((sum, u) => sum + Number((u.wallet && u.wallet.amount) || 0), 0);
+      const totalIntegral = users.reduce((sum, u) => sum + Number((u.wallet && u.wallet.integral) || 0), 0);
+      const paidOrders = orders.filter((o) => Number(o.payStatus || o.status || 0) >= 1);
+      const totalMoney = paidOrders.reduce((sum, o) => sum + Number(o.money || 0), 0);
+      const pendingFeedback = (Array.isArray(appState.feedback) ? appState.feedback : []).filter((f) => f && Number(f.status || 1) !== 2 && Number(f.status || 1) !== 3).length;
+      const pendingWithdrawals = withdrawals.filter((w) => Number(w.status || 1) === 1).length;
+      sendAdminJson(request, response, 200, {
+        success: true,
+        data: {
+          users: users.length,
+          todayUsers,
+          vipUsers: vipCount,
+          totalCoins,
+          totalIntegral,
+          orders: orders.length,
+          paidOrders: paidOrders.length,
+          totalMoney,
+          transactions: transactions.length,
+          posts: Array.isArray(appState.socialPosts) ? appState.socialPosts.length : 0,
+          comments: Array.isArray(appState.socialComments) ? appState.socialComments.length : 0,
+          feedback: Array.isArray(appState.feedback) ? appState.feedback.length : 0,
+          pendingFeedback,
+          withdrawals: withdrawals.length,
+          pendingWithdrawals,
+          redeemCodes: Object.keys(ensureRedeemCodes()).length,
+          stateFile: STATE_FILE || '',
+          stateSize: STATE_FILE && fs.existsSync(STATE_FILE) ? fs.statSync(STATE_FILE).size : 0,
+          updatedAt: new Date().toISOString(),
+          recentUsers: users.map(adminUserSummary).sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0)).slice(0, 8),
+          recentOrders: orders.slice(0, 10),
+          recentTransactions: transactions.slice(0, 10),
+        },
+      });
+      return;
+    }
+
+    if (pathname === '/api/admin/users') {
+      const keyword = String(searchParams.get('keyword') || '').trim().toLowerCase();
+      const vipFilter = String(searchParams.get('vip') || 'all');
+      const { page, pageSize } = adminParsePage(searchParams, 20);
+      let list = adminAllUsers().map(adminUserSummary);
+      if (keyword) list = list.filter((u) => String(u.uid).includes(keyword) || String(u.name).toLowerCase().includes(keyword) || String(u.mobile).includes(keyword) || String(u.invitedBy).toLowerCase().includes(keyword) || String(u.myInviteCode).toLowerCase().includes(keyword));
+      if (vipFilter === 'vip') list = list.filter((u) => u.vipActive);
+      else if (vipFilter === 'normal') list = list.filter((u) => !u.vipActive);
+      list.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0) || b.uid - a.uid);
+      const paged = adminPaginate(list, page, pageSize);
+      sendAdminJson(request, response, 200, { success: true, data: { ...paged, keyword, vip: vipFilter } });
+      return;
+    }
+
+    if (pathname === '/api/admin/user') {
+      const uid = Number(searchParams.get('uid') || 0);
+      const u = appState.users && appState.users[String(uid)];
+      if (!u) { sendAdminJson(request, response, 404, { success: false, msg: '用户不存在' }); return; }
+      sendAdminJson(request, response, 200, { success: true, data: { user: adminUserDetail(u), audit: (appState.adminAuditLogs || []).filter((a) => String(a.target || '') === String(uid)).slice(0, 20) } });
+      return;
+    }
+
+    if (pathname === '/api/admin/orders') {
+      const keyword = String(searchParams.get('keyword') || '').trim().toLowerCase();
+      const { page, pageSize } = adminParsePage(searchParams, 20);
+      let list = adminAllOrders();
+      if (keyword) list = list.filter((o) => String(o.orderId || '').toLowerCase().includes(keyword) || String(o.name || '').toLowerCase().includes(keyword) || String(o.uid).includes(keyword) || String(o.packageName || '').toLowerCase().includes(keyword));
+      const paged = adminPaginate(list, page, pageSize);
+      sendAdminJson(request, response, 200, { success: true, data: paged });
+      return;
+    }
+
+    if (pathname === '/api/admin/transactions') {
+      const keyword = String(searchParams.get('keyword') || '').trim().toLowerCase();
+      const type = String(searchParams.get('type') || '').trim();
+      const { page, pageSize } = adminParsePage(searchParams, 30);
+      let list = adminAllTransactions();
+      if (type) list = list.filter((t) => String(t.type || '') === type);
+      if (keyword) list = list.filter((t) => String(t.name || '').toLowerCase().includes(keyword) || String(t.uid).includes(keyword) || String(t.title || '').toLowerCase().includes(keyword) || String(t.videoId || '').toLowerCase().includes(keyword) || String(t.orderId || '').toLowerCase().includes(keyword));
+      sendAdminJson(request, response, 200, { success: true, data: adminPaginate(list, page, pageSize) });
+      return;
+    }
+
+    if (pathname === '/api/admin/community') {
+      const tab = String(searchParams.get('tab') || 'posts');
+      const keyword = String(searchParams.get('keyword') || '').trim().toLowerCase();
+      const { page, pageSize } = adminParsePage(searchParams, 20);
+      let list = [];
+      if (tab === 'posts') {
+        list = (appState.socialPosts || []).map((p) => ({ ...p, name: p.name || ((p.profile && p.profile.name) || `用户${p.uid || ''}`) }));
+        if (keyword) list = list.filter((p) => String(p.id || '').toLowerCase().includes(keyword) || String(p.content || '').toLowerCase().includes(keyword) || String(p.uid).includes(keyword));
+        list.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+      } else if (tab === 'comments') {
+        list = (appState.socialComments || []).map((c) => ({ ...c }));
+        if (keyword) list = list.filter((c) => String(c.id || '').toLowerCase().includes(keyword) || String(c.content || '').toLowerCase().includes(keyword) || String(c.uid).includes(keyword));
+        list.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+      } else if (tab === 'feedback') {
+        list = (Array.isArray(appState.feedback) ? appState.feedback : []).map((f) => ({ ...f }));
+        if (keyword) list = list.filter((f) => String(f.id || '').toLowerCase().includes(keyword) || String(f.content || '').toLowerCase().includes(keyword) || String(f.uid).includes(keyword) || String(f.contact || '').toLowerCase().includes(keyword));
+        list.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+      } else {
+        sendAdminJson(request, response, 400, { success: false, msg: 'tab 参数无效' });
+        return;
+      }
+      sendAdminJson(request, response, 200, { success: true, data: { tab, ...adminPaginate(list, page, pageSize) } });
+      return;
+    }
+
+    if (pathname === '/api/admin/withdrawals') {
+      const status = String(searchParams.get('status') || '').trim();
+      const keyword = String(searchParams.get('keyword') || '').trim().toLowerCase();
+      const { page, pageSize } = adminParsePage(searchParams, 20);
+      let list = adminAllWithdrawals();
+      if (status) list = list.filter((w) => String(w.status) === status);
+      if (keyword) list = list.filter((w) => String(w.id || w.orderId || '').toLowerCase().includes(keyword) || String(w.name || '').toLowerCase().includes(keyword) || String(w.uid).includes(keyword) || String(w.account || '').toLowerCase().includes(keyword));
+      sendAdminJson(request, response, 200, { success: true, data: adminPaginate(list, page, pageSize) });
+      return;
+    }
+
+    if (pathname === '/api/admin/redeem-codes') {
+      const codes = Object.values(ensureRedeemCodes()).map((c) => ({ ...c }));
+      codes.sort((a, b) => String(a.code || '').localeCompare(String(b.code || '')));
+      sendAdminJson(request, response, 200, { success: true, data: { list: codes, total: codes.length } });
+      return;
+    }
+
+    if (pathname === '/api/admin/content') {
+      const records = (Array.isArray(HOME_VIDEOS) ? HOME_VIDEOS : []).map((v) => ({
+        id: v.id, title: v.title, playTime: v.playTime, status: v.status,
+        sourceURL: v.sourceURL, cover: v.cover, playCount: v.playCount,
+        publisher: v.publisher && v.publisher.name || '',
+      }));
+      const uploadsDir = path.join(__dirname, 'media', 'uploads');
+      let uploads = [];
+      try { uploads = fs.readdirSync(uploadsDir).map((f) => ({ name: f })); } catch {}
+      sendAdminJson(request, response, 200, { success: true, data: { localVideos: records, localVideoCount: records.length, uploadsCount: uploads.length, uploads: uploads.slice(0, 100), mediaNote: '线上真实短视频/短剧由官方接口代理，不落本地，后台只读展示本地测试内容与上传统计。' } });
+      return;
+    }
+
+    if (pathname === '/api/admin/audit') {
+      const { page, pageSize } = adminParsePage(searchParams, 50);
+      const list = Array.isArray(appState.adminAuditLogs) ? appState.adminAuditLogs : [];
+      sendAdminJson(request, response, 200, { success: true, data: adminPaginate(list, page, pageSize) });
+      return;
+    }
+
+    sendAdminJson(request, response, 404, { success: false, msg: '后台接口不存在' });
+    return;
+  }
+
+  if (method !== 'POST') {
+    request.resume();
+    sendAdminJson(request, response, 405, { success: false, msg: 'method not allowed' });
+    return;
+  }
+
+  let body;
+  try { body = await readJsonBody(request, 2 * 1024 * 1024); } catch { sendAdminJson(request, response, 400, { success: false, msg: '请求格式错误或内容过大' }); return; }
+  const payload = body && typeof body === 'object' ? body : {};
+
+  if (pathname === '/api/admin/user/update') {
+    const uid = Number(payload.uid || 0);
+    const u = appState.users && appState.users[String(uid)];
+    if (!u) { sendAdminJson(request, response, 404, { success: false, msg: '用户不存在' }); return; }
+    const action = String(payload.action || '');
+    const now = new Date().toISOString();
+    if (action === 'adjustWallet') {
+      const wallet = u.wallet || (u.wallet = emptyWallet(uid));
+      const deltaCoins = Math.trunc(Number(payload.deltaCoins || 0)) || 0;
+      const deltaIntegral = Math.trunc(Number(payload.deltaIntegral || 0)) || 0;
+      const deltaDownload = Math.trunc(Number(payload.deltaDownload || 0)) || 0;
+      if (!deltaCoins && !deltaIntegral && !deltaDownload) { sendAdminJson(request, response, 400, { success: false, msg: '调整数值不能全为 0' }); return; }
+      if (Number(wallet.amount || 0) + deltaCoins < 0 || Number(wallet.integral || 0) + deltaIntegral < 0 || Number(wallet.downloadCount || 0) + deltaDownload < 0) {
+        sendAdminJson(request, response, 400, { success: false, msg: '调整后余额不能小于 0' }); return;
+      }
+      if (deltaCoins) {
+        wallet.amount = Number(wallet.amount || 0) + deltaCoins;
+        wallet.fruitCoin = Number(wallet.fruitCoin || 0) + deltaCoins;
+      }
+      if (deltaIntegral) wallet.integral = Number(wallet.integral || 0) + deltaIntegral;
+      if (deltaDownload) {
+        wallet.downloadCount = Number(wallet.downloadCount || 0) + deltaDownload;
+        if (wallet.downloadRemain !== undefined) wallet.downloadRemain = Math.max(0, Number(wallet.downloadRemain || 0) + deltaDownload);
+      }
+      u.transactions = Array.isArray(u.transactions) ? u.transactions : [];
+      u.transactions.unshift({ type: 'admin_adjust', title: '后台调整余额', coins: deltaCoins, integral: deltaIntegral, download: deltaDownload, at: now, operator: auth.user });
+      if (u.transactions.length > 200) u.transactions.length = 200;
+      adminRecordAudit('user.adjustWallet', uid, { deltaCoins, deltaIntegral, deltaDownload }, auth.user);
+      saveAppState();
+      sendAdminJson(request, response, 200, { success: true, msg: '余额调整成功', data: adminUserDetail(u) });
+      return;
+    }
+    if (action === 'setVip') {
+      const vip = u.vip || (u.vip = { level: 0, name: '', expireAt: 0, productID: '', allGoldVideoFree: false, goldVideoFreeLimit: 0, updatedAt: null });
+      const disable = Boolean(payload.disable) || (Number(payload.level || 0) === 0 && Number(payload.days || 0) === 0);
+      if (disable) {
+        vip.level = 0; vip.name = ''; vip.expireAt = 0; vip.updatedAt = now;
+        adminRecordAudit('user.setVip', uid, { disabled: true }, auth.user);
+      } else {
+        const days = Math.min(99999, Math.max(1, Math.trunc(Number(payload.days || 30)) || 30));
+        const level = Math.min(99, Math.max(1, Math.trunc(Number(payload.level || 1)) || 1));
+        const name = String(payload.name || vip.name || 'VIP会员').trim().slice(0, 64) || 'VIP会员';
+        vip.level = level; vip.name = name; vip.expireAt = Date.now() + days * 86400000; vip.updatedAt = now;
+        adminRecordAudit('user.setVip', uid, { days, level, name }, auth.user);
+      }
+      saveAppState();
+      sendAdminJson(request, response, 200, { success: true, msg: disable ? '已关闭会员' : '会员已更新', data: adminUserDetail(u) });
+      return;
+    }
+    if (action === 'setPresale') {
+      const status = Math.min(2, Math.max(0, Math.trunc(Number(payload.status || 0)) || 0));
+      const presale = u.presale || (u.presale = { status: 0, balancePayment: false, oid: '', updatedAt: null });
+      presale.status = status; presale.balancePayment = status >= 2; presale.updatedAt = now;
+      adminRecordAudit('user.setPresale', uid, { status }, auth.user);
+      saveAppState();
+      sendAdminJson(request, response, 200, { success: true, msg: '预售状态已更新', data: adminUserDetail(u) });
+      return;
+    }
+    if (action === 'unbindInvite') {
+      const oldCode = u.invitedBy || u.inviterCode || '';
+      delete u.invitedBy; delete u.inviterCode; delete u.inviteCode; delete u.invitedAt;
+      for (const other of adminAllUsers()) {
+        if (Array.isArray(other.inviteRecords)) other.inviteRecords = other.inviteRecords.filter((r) => !(r && String(r.uid) === String(uid)));
+      }
+      adminRecordAudit('user.unbindInvite', uid, { oldCode }, auth.user);
+      saveAppState();
+      sendAdminJson(request, response, 200, { success: true, msg: '已解除邀请绑定', data: adminUserDetail(u) });
+      return;
+    }
+    if (action === 'updateProfile') {
+      const profile = u.profile || (u.profile = {});
+      for (const [field, max] of [['name', 64], ['summary', 500], ['mobile', 32], ['email', 128], ['region', 64], ['city', 64], ['gender', 8], ['birthday', 32]]) {
+        if (payload[field] !== undefined) profile[field] = String(payload[field] || '').slice(0, max);
+      }
+      adminRecordAudit('user.updateProfile', uid, { fields: Object.keys(payload).filter((k) => k !== 'uid' && k !== 'action') }, auth.user);
+      saveAppState();
+      sendAdminJson(request, response, 200, { success: true, msg: '资料已更新', data: adminUserDetail(u) });
+      return;
+    }
+    sendAdminJson(request, response, 400, { success: false, msg: '不支持的操作' });
+    return;
+  }
+
+  if (pathname === '/api/admin/post/delete') {
+    const id = String(payload.id || '');
+    const before = Array.isArray(appState.socialPosts) ? appState.socialPosts.length : 0;
+    appState.socialPosts = (appState.socialPosts || []).filter((p) => !(p && String(p.id) === id));
+    const removed = before - appState.socialPosts.length;
+    if (removed) {
+      appState.socialComments = (appState.socialComments || []).filter((c) => !(c && String(c.contentId || '') === id));
+      adminRecordAudit('post.delete', id, {}, auth.user);
+      saveAppState();
+    }
+    sendAdminJson(request, response, 200, { success: true, removed, msg: removed ? '已删除' : '未找到帖子' });
+    return;
+  }
+
+  if (pathname === '/api/admin/comment/delete') {
+    const id = String(payload.id || '');
+    const before = appState.socialComments ? appState.socialComments.length : 0;
+    let contentId = '';
+    for (const c of (appState.socialComments || [])) if (c && String(c.id) === id) { contentId = String(c.contentId || ''); break; }
+    appState.socialComments = (appState.socialComments || []).filter((c) => !(c && String(c.id) === id));
+    const removed = before - appState.socialComments.length;
+    if (removed) {
+      if (contentId) {
+        const post = (appState.socialPosts || []).find((p) => p && String(p.id) === contentId);
+        if (post && typeof post.commentCount === 'number' && post.commentCount > 0) post.commentCount -= 1;
+      }
+      adminRecordAudit('comment.delete', id, {}, auth.user);
+      saveAppState();
+    }
+    sendAdminJson(request, response, 200, { success: true, removed, msg: removed ? '已删除' : '未找到评论' });
+    return;
+  }
+
+  if (pathname === '/api/admin/feedback/update') {
+    const id = String(payload.id || '');
+    const status = Math.trunc(Number(payload.status || 0));
+    if (![1, 2, 3].includes(status)) { sendAdminJson(request, response, 400, { success: false, msg: '状态无效' }); return; }
+    let updated = 0;
+    for (const f of (Array.isArray(appState.feedback) ? appState.feedback : [])) {
+      if (f && String(f.id) === id) { f.status = status; f.updatedAt = new Date().toISOString(); updated += 1; }
+    }
+    for (const u of adminAllUsers()) {
+      if (!Array.isArray(u.feedback)) continue;
+      for (const f of u.feedback) {
+        if (f && String(f.id) === id) { f.status = status; f.updatedAt = new Date().toISOString(); updated += 1; }
+      }
+    }
+    if (updated) { adminRecordAudit('feedback.update', id, { status }, auth.user); saveAppState(); }
+    sendAdminJson(request, response, 200, { success: true, updated, msg: updated ? '状态已更新' : '未找到反馈' });
+    return;
+  }
+
+  if (pathname === '/api/admin/withdrawal/update') {
+    const uid = Number(payload.uid || 0);
+    const id = String(payload.id || payload.orderId || '');
+    const status = Math.trunc(Number(payload.status || 0));
+    if (![2, 3].includes(status)) { sendAdminJson(request, response, 400, { success: false, msg: '状态仅支持 2 通过 / 3 拒绝' }); return; }
+    const u = appState.users && appState.users[String(uid)];
+    if (!u || !Array.isArray(u.withdrawals)) { sendAdminJson(request, response, 404, { success: false, msg: '用户或提现记录不存在' }); return; }
+    const item = u.withdrawals.find((w) => w && (String(w.id) === id || String(w.orderId) === id));
+    if (!item) { sendAdminJson(request, response, 404, { success: false, msg: '提现记录不存在' }); return; }
+    item.status = status;
+    item.statusText = status === 2 ? '已完成' : '已拒绝';
+    item.processedAt = new Date().toISOString();
+    item.processedBy = auth.user;
+    adminRecordAudit('withdrawal.update', id, { uid, status }, auth.user);
+    saveAppState();
+    sendAdminJson(request, response, 200, { success: true, msg: '提现状态已更新', data: item });
+    return;
+  }
+
+  if (pathname === '/api/admin/redeem-code/save') {
+    const code = String(payload.code || '').trim().toUpperCase();
+    const type = String(payload.type || '').trim();
+    if (!/^[A-Z0-9_-]{3,32}$/.test(code)) { sendAdminJson(request, response, 400, { success: false, msg: '兑换码需为 3-32 位大写字母/数字/下划线' }); return; }
+    if (!['coins', 'integral', 'vip', 'drama_card'].includes(type)) { sendAdminJson(request, response, 400, { success: false, msg: '类型无效' }); return; }
+    const codes = ensureRedeemCodes();
+    const existing = codes[code] || {};
+    const item = { ...existing, code, type };
+    if (type === 'coins' || type === 'integral') {
+      const amount = Math.max(1, Math.trunc(Number(payload.amount || 0)) || 0);
+      if (!amount) { sendAdminJson(request, response, 400, { success: false, msg: '请填写有效数量' }); return; }
+      item.amount = amount;
+    } else {
+      const days = Math.max(1, Math.trunc(Number(payload.days || 1)) || 1);
+      item.days = days;
+    }
+    item.title = String(payload.title || existing.title || code).trim().slice(0, 64);
+    item.desc = String(payload.desc || existing.desc || (type === 'coins' ? `兑换${item.amount}金币` : type === 'integral' ? `兑换${item.amount}积分` : type === 'vip' ? `兑换${item.days}天VIP` : `兑换${item.days}天短剧卡`)).slice(0, 128);
+    item.updatedAt = new Date().toISOString();
+    if (!item.createdAt) item.createdAt = item.updatedAt;
+    if (payload.resetUsed) { delete item.usedBy; delete item.usedAt; }
+    if (String(payload.status || '') === 'disabled') { item.disabled = true; } else { delete item.disabled; }
+    codes[code] = item;
+    adminRecordAudit('redeemCode.save', code, { type, amount: item.amount, days: item.days, resetUsed: Boolean(payload.resetUsed) }, auth.user);
+    saveAppState();
+    sendAdminJson(request, response, 200, { success: true, msg: '兑换码已保存', data: item });
+    return;
+  }
+
+  if (pathname === '/api/admin/redeem-code/delete') {
+    const code = String(payload.code || '').trim().toUpperCase();
+    const codes = ensureRedeemCodes();
+    if (!codes[code]) { sendAdminJson(request, response, 404, { success: false, msg: '兑换码不存在' }); return; }
+    delete codes[code];
+    adminRecordAudit('redeemCode.delete', code, {}, auth.user);
+    saveAppState();
+    sendAdminJson(request, response, 200, { success: true, msg: '兑换码已删除' });
+    return;
+  }
+
+  sendAdminJson(request, response, 404, { success: false, msg: '后台接口不存在' });
+}
+
+function handleAdminRequest(request, response, pathname, searchParams) {
+  if (pathname === '/admin' || pathname === '/admin/' || pathname === '/admin/index.html') {
+    request.resume();
+    try {
+      const html = fs.readFileSync(path.join(__dirname, 'admin.html'));
+      response.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'content-length': html.length,
+        'cache-control': 'no-store',
+        'x-frame-options': 'SAMEORIGIN',
+        'x-content-type-options': 'nosniff',
+      });
+      response.end(request.method === 'HEAD' ? undefined : html);
+    } catch {
+      response.writeHead(503, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+      response.end('admin.html not found');
+    }
+    return true;
+  }
+  if (!pathname.startsWith('/api/admin/')) return false;
+  handleAdminApi(request, response, pathname, searchParams).catch((error) => {
+    console.error('[admin-error]', error && error.message ? error.message : error);
+    try { sendAdminJson(request, response, 500, { success: false, msg: '后台服务异常' }); } catch {}
+  });
+  return true;
+}
+
 function createHttpServer() {
   return http.createServer((request, response) => {
     let pathname;
@@ -1822,6 +2441,8 @@ function createHttpServer() {
     }
 
     if (pathname.startsWith('/api/app/')) console.log('[appreq]', Date.now(), request.method, pathname);
+
+    if (handleAdminRequest(request, response, pathname, searchParams)) return;
 
     if (pathname.startsWith('/media/hls/')) {
       const fileName = pathname.slice('/media/hls/'.length);
@@ -2444,7 +3065,7 @@ function createHttpServer() {
           return;
         }
         const item = codes[code] || codes[code.toUpperCase()];
-        if (!item || item.usedBy || (item.expireAt && Date.parse(item.expireAt) < Date.now())) {
+        if (!item || item.disabled || item.usedBy || (item.expireAt && Date.parse(item.expireAt) < Date.now())) {
           sendJson(request, response, 200, growthError(22001, '兑换失败'));
           return;
         }

@@ -139,3 +139,12 @@ systemd 单元使用临时用户并仅绑定回环地址。TLS 由现有 Caddy �
 - 邀请绑定 `/api/app/mine/inviteBind` 与账号迁移 `/api/app/mine/migration/status|verify|confirm|cancel` 的写操作同时兼容查询参数 `uid` 与请求体 `uid`，修复未带查询参数时写入默认主账号的问题，保证邀请关系与迁移状态按账号隔离。
 - 多账号隔离自测 51 项全部通过：主账号 `1000001` 与新设备账号 A（`2000004`）、B（`2000005`）均可登录并拉取首页 12 个视频；新账号初始仅试看，主账号 VIP 可看完整内容；金币充值与解锁、会员购买与到期时间、播放模式、分片票据（跨账号返回 403）、下载额度、预售卡、收藏、动漫书架、关注/好友、作品发布与删除、反馈、个人资料、邀请码与邀请关系、账号迁移、签到、积分记录、任务状态、账单、提现均按账号隔离；A/B 各自可独立开通会员获得完整播放，主账号钱包与会员数据不受测试影响。
 - 验证：`node --check server.js` 通过；线上重启 `hg-drama-api` 后状态 `active`，多账号测试 51/51 通过；早期自测误写入主账号的邀请绑定关系已清理恢复。
+
+## 2026-12-31 后台管理系统与 MySQL 数据库部署文档
+
+- 新增后台管理单页：`GET /admin`（仓库文件 `admin.html`），提供管理员登录、概览、用户管理、订单、资金流水、提现审核、社区与反馈、兑换码、内容与系统信息、操作审计。
+- 后台接口：`POST /api/admin/login`、`POST /api/admin/logout`、`GET /api/admin/me`、`GET /api/admin/overview`、`GET /api/admin/users`、`GET /api/admin/user?uid=`、`POST /api/admin/user/update`（`adjustWallet/setVip/setPresale/unbindInvite/updateProfile`）、`GET /api/admin/orders`、`GET /api/admin/transactions`、`GET /api/admin/community?tab=posts|comments|feedback`、`POST /api/admin/post/delete`、`POST /api/admin/comment/delete`、`POST /api/admin/feedback/update`、`GET /api/admin/withdrawals`、`POST /api/admin/withdrawal/update`、`GET /api/admin/redeem-codes`、`POST /api/admin/redeem-code/save`、`POST /api/admin/redeem-code/delete`、`GET /api/admin/content`、`GET /api/admin/audit`。
+- 后台鉴权：登录返回 64 位随机 token，`Authorization: Bearer <token>` 调用接口，内存会话 12 小时有效；登录失败 5 次封禁 10 分钟。管理员账号密码通过 systemd 环境变量 `HG_ADMIN_USER` / `HG_ADMIN_PASSWORD` 配置，未设置时默认 `admin / HgAdmin@2026`，生产环境已使用强密码覆盖。
+- 后台修改直接作用于服务进程的 `appState` 并 `saveAppState()` 写入 `state.json`，客户端接口实时生效；所有写操作写入 `adminAuditLogs` 并可在“操作审计”查看；停用的兑换码客户端兑换会返回“兑换失败”。
+- 新增 MySQL 部署文档 `docs/SQL_DEPLOYMENT.md` 与建库建表脚本 `sql/schema.sql`：数据库 `huangguo_drama`（MySQL 8.0+ / utf8mb4），共 32 张表，覆盖用户、设备映射、钱包、会员、预售、订单、流水、解锁、点赞收藏关注、书架、签到任务、积分兑换、提现、反馈、社区、下载、迁移、后台账号与审计等；文档写明每张表字段、部署授权、导入验证、备份恢复与 `state.json` 映射。当前线上运行时仍以 `state.json` 为权威存储，SQL 用于后续迁移和报表持久化。
+- 验证：`node --check server.js` 通过；临时 MySQL 实例执行 `schema.sql` 成功创建 32 张表；本地临时实例验证后台登录、全部读写接口与 state.json 持久化；线上 `GET /admin` 返回 200，登录/概览/用户/订单/反馈/提现/兑换码/审计接口正常，`/healthz` 与客户端设备登录无回归，`hg-drama-api` 为 `active`。
