@@ -4,6 +4,13 @@
 
 ## 最近更新
 
+### 2026-12-31：App 登录 token 签名密钥环境变量化与过期强校验
+
+- 移除 `APP_TOKEN_SECRETS = ['hg-drama-local-token','hg-drama-local-web']` 硬编码签名密钥；App 登录 token 与 webToken 统一使用环境变量 `HG_APP_TOKEN_SECRET` 签发和校验。未配置该环境变量时进程启动随机生成临时密钥并打印安全告警（重启后旧 token 失效），生产需在 systemd drop-in 配置持久随机值。
+- `verifyAppToken` 强制要求 token 携带有效 `exp` 且未过期，缺少 `exp` 或已过期一律返回未登录 401。
+- 升级效果：旧版固定密钥签发的 token 及无 `exp` 旧 token 全部失效，客户端需重新通过设备登录获取新 token；已登录会话在服务重启后需重新登录。
+- 验证：隔离实例通过 7 项 token 测试（登录签发、新 token 访问、webToken 访问、旧固定密钥 token 401、无 exp token 401、过期 token 401、签名有效 token 鉴权）；`node --check server.js` 通过。
+
 ### 2026-12-31：中低风险与运维项加固
 
 - 移除源码硬编码密钥与默认凭据：`HG_TICKET_SECRET` 未配置时启动随机生成并告警（生产需在 systemd 配置持久值，避免重启后已签发播放票据/链接失效）；管理员密码只读取 `HG_ADMIN_PASSWORD`，不再有 `HgAdmin@2026` 代码兜底；`ensureRedeemCodes` 不再写入 `HGDRAMA2026/HGVIP2026/HGDRAMA1/HGINTEGRAL2026` 默认兑换码。

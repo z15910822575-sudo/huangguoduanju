@@ -1462,7 +1462,10 @@ function makeLocalToken(payload, secret) {
   return `${header}.${body}.${signature}`;
 }
 
-const APP_TOKEN_SECRETS = ['hg-drama-local-token', 'hg-drama-local-web'];
+const APP_TOKEN_SECRET_ENV = String(process.env.HG_APP_TOKEN_SECRET || '').trim();
+const APP_TOKEN_SECRET = APP_TOKEN_SECRET_ENV || crypto.randomBytes(32).toString('hex');
+if (!APP_TOKEN_SECRET_ENV) console.warn('[security] HG_APP_TOKEN_SECRET not set; using ephemeral app token secret');
+const APP_TOKEN_SECRETS = [APP_TOKEN_SECRET];
 
 function extractAppToken(request, searchParams) {
   const auth = String((request.headers && request.headers.authorization) || '').trim();
@@ -1501,7 +1504,8 @@ function verifyAppToken(token) {
       const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
       const uid = Number(payload && payload.uid || 0);
       if (!Number.isFinite(uid) || uid <= 0) return 0;
-      if (payload.exp !== undefined && Number(payload.exp) * 1000 < Date.now()) return 0;
+      const exp = Number(payload && payload.exp);
+      if (!Number.isFinite(exp) || exp <= 0 || exp * 1000 <= Date.now()) return 0;
       return uid;
     } catch {
       return 0;
@@ -1844,9 +1848,9 @@ function buildLoginProfile(body, request) {
   const worksCount = (appState.socialPosts || []).filter((p) => p && String(p.uid) === String(uid)).length;
   const profile = {
     ...LOGIN_PROFILE_BASE,
-    webToken: makeLocalToken({ exp: Math.floor(now.getTime() / 1000) + 7 * 86400, iat: Math.floor(now.getTime() / 1000), uid }, 'hg-drama-local-web'),
+    webToken: makeLocalToken({ exp: Math.floor(now.getTime() / 1000) + 7 * 86400, iat: Math.floor(now.getTime() / 1000), uid }, APP_TOKEN_SECRET),
     appStoreCode: JSON.stringify({ puc }),
-    token: makeLocalToken({ timestamp: now.getTime() * 1000000, type: 0, uid, iat: Math.floor(now.getTime() / 1000), exp: Math.floor(now.getTime() / 1000) + 30 * 86400 }, 'hg-drama-local-token'),
+    token: makeLocalToken({ timestamp: now.getTime() * 1000000, type: 0, uid, iat: Math.floor(now.getTime() / 1000), exp: Math.floor(now.getTime() / 1000) + 30 * 86400 }, APP_TOKEN_SECRET),
     imToken: Buffer.from(`local:${uid}`).toString('base64'),
     imUserId: uid,
     id: '6c0000000000000000000001',
