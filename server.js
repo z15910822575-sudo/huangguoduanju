@@ -1524,6 +1524,46 @@ function applyUserProfile(uid, rawBody) {
   return { ok: true, profile };
 }
 
+function loginDeviceKey(body, request) {
+  const headers = request.headers || {};
+  let devId = '';
+  for (const k of ['devID', 'devId', 'deviceID', 'deviceId', 'uuid', 'did']) {
+    if (body && body[k]) { devId = String(body[k]).trim(); if (devId) break; }
+  }
+  if (!devId) {
+    const candidates = [headers['x-user-agent'], headers['user-agent'], headers['x-device-id'], headers['deviceid'], headers['devid'], headers['x-devid']];
+    for (const raw of candidates) {
+      if (!raw) continue;
+      let text = String(raw);
+      for (let i = 0; i < 2; i++) {
+        try { const decoded = decodeURIComponent(text); if (decoded === text) break; text = decoded; } catch { break; }
+      }
+      const m = text.match(/DevID\s*=\s*([^;,\s|]+)/i);
+      if (m && m[1]) { devId = m[1]; break; }
+    }
+  }
+  return devId ? `devid:${devId}` : '';
+}
+
+function resolveDeviceLoginUid(body, request) {
+  if (body && body.uid) return Number(body.uid);
+  const key = loginDeviceKey(body, request);
+  if (!key) return DEFAULT_UID;
+  if (!appState.deviceAccounts || typeof appState.deviceAccounts !== 'object') appState.deviceAccounts = {};
+  const primaryKey = 'devid:hj2_5c931374d8f6d7f0';
+  if (!appState.deviceAccounts[primaryKey]) appState.deviceAccounts[primaryKey] = DEFAULT_UID;
+  const existing = Number(appState.deviceAccounts[key] || 0);
+  if (existing && appState.users && appState.users[String(existing)]) return existing;
+  let uid = Math.max(2000001, Number(appState.nextLocalUid || 0));
+  while (appState.users && appState.users[String(uid)]) uid += 1;
+  appState.nextLocalUid = uid + 1;
+  appState.deviceAccounts[key] = uid;
+  getUser(uid);
+  saveAppState();
+  console.log('[login-account]', uid, key.slice(0, 40));
+  return uid;
+}
+
 function buildLoginProfile(body, request) {
   const uid = Number((body && body.uid) || DEFAULT_UID);
   const now = new Date();
@@ -2887,8 +2927,9 @@ function createHttpServer() {
     }
 
     if (pathname === '/api/app/mine/inviteBind') {
-      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      const queryUid = Number(searchParams.get('uid') || 0);
       readJsonBody(request).then((body) => {
+        const uid = queryUid || Number((body && body.uid) || 0) || DEFAULT_UID;
         const inviteCode = String((body && (body.inviteCode || body.code || body.inviterCode || body.inviteCodeStr)) || '').trim();
         const user = ensureGrowthState(uid);
         if (!inviteCode) {
@@ -3278,22 +3319,22 @@ function createHttpServer() {
     }
 
     if (pathname === '/api/app/mine/migration/status' || pathname === '/api/app/mine/migration/verify' || pathname === '/api/app/mine/migration/confirm' || pathname === '/api/app/mine/migration/cancel') {
-      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
-      const user = getUser(uid);
-      if (!user.migration || typeof user.migration !== 'object') user.migration = { status: 'none', verified: false };
-      const respond = (extra) => {
-        const m = user.migration || { status: 'none', verified: false };
-        const { status: _mStatus, ...mRest } = m;
-        sendJson(request, response, 200, encryptedResponse({
-          success: true, status: 1, migrationStatus: m.status || 'none', verified: Boolean(m.verified),
-          canMigration: m.status !== 'done', ...mRest, ...(extra || {}),
-        }));
-      };
-      if (pathname.endsWith('/status')) {
-        respond();
-        return;
-      }
-      readJsonBody(request).then((body) => {
+      const queryUid = Number(searchParams.get('uid') || 0);
+      const handleMigration = (uid, body) => {
+        const user = getUser(uid);
+        if (!user.migration || typeof user.migration !== 'object') user.migration = { status: 'none', verified: false };
+        const respond = (extra) => {
+          const m = user.migration || { status: 'none', verified: false };
+          const { status: _mStatus, ...mRest } = m;
+          sendJson(request, response, 200, encryptedResponse({
+            success: true, status: 1, migrationStatus: m.status || 'none', verified: Boolean(m.verified),
+            canMigration: m.status !== 'done', ...mRest, ...(extra || {}),
+          }));
+        };
+        if (pathname.endsWith('/status')) {
+          respond();
+          return;
+        }
         const action = pathname.split('/').pop();
         if (action === 'verify') {
           user.migration.verified = true;
@@ -3310,7 +3351,15 @@ function createHttpServer() {
         user.migration.updatedAt = new Date().toISOString();
         saveAppState();
         respond();
-      }).catch(() => respond());
+      };
+      if (pathname.endsWith('/status') || request.method === 'GET' || request.method === 'HEAD') {
+        handleMigration(queryUid || DEFAULT_UID, {});
+        return;
+      }
+      readJsonBody(request).then((body) => {
+        const uid = queryUid || Number((body && body.uid) || 0) || DEFAULT_UID;
+        handleMigration(uid, body || {});
+      }).catch(() => handleMigration(queryUid || DEFAULT_UID, {}));
       return;
     }
 
@@ -3515,7 +3564,9 @@ function createHttpServer() {
         return;
       }
       readJsonBody(request).then((body) => {
-        sendJson(request, response, 200, encryptedResponse(buildLoginProfile(body, request)));
+        const loginBody = body && typeof body === 'object' && !Array.isArray(body) ? { ...body } : {};
+        if (!loginBody.uid) loginBody.uid = resolveDeviceLoginUid(loginBody, request);
+        sendJson(request, response, 200, encryptedResponse(buildLoginProfile(loginBody, request)));
       }).catch(() => {
         sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null });
       });

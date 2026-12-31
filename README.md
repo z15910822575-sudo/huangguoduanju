@@ -131,3 +131,11 @@ systemd 单元使用临时用户并仅绑定回环地址。TLS 由现有 Caddy �
 - `/api/app/ai/undress/list` 兼容：POST 自动转官方 GET 并补齐 `tagId`、`showType=10`、`pageNumber`、`pageSize`；GET 补齐默认分页参数，并在官方返回异常数组时兜底 `{count:0,list:[]}`。
 - `/api/app/mine/publish/delete` 返回 `deleted`、`msg`、`id` 字段；`/api/app/userDetail` 支持 `viewerUid/myUid` 计算关注状态。
 - 线上全量自测 183 项：基础健康检查、配置、首页/模块/内容浏览、视频详情与真实播放列表/密钥/分片、搜索、短剧 feed/详情/下载授权、VIP/短剧卡/预售/金币解锁/模拟支付、签到任务积分兑换码、个人中心/邀请/账单/提现/背包/券/分享/证书/迁移、上传/社区/评论/点赞/收藏/关注/好友、AI 列表、直播模块/主播列表/观看、IM 基础接口、登录与 HTTPS 公网入口均通过；重复领取/重复绑定返回正常业务拦截码。
+
+## 2026-12-31 多账号设备登录与数据隔离
+
+- 设备登录 `/api/app/mine/login` 在请求未显式携带 `uid` 时，按设备标识解析独立账号：优先读取请求体的 `devID/devId/deviceID/deviceId/uuid/did`，其次解析请求头 `x-user-agent/user-agent/x-device-id/deviceid/devid/x-devid`（先 URL 解码再匹配 `DevID=...`）；映射持久化到 `appState.deviceAccounts`，分配序列持久化到 `nextLocalUid`。
+- 主设备 DevID `hj2_5c931374d8f6d7f0` 固定映射主账号 `1000001`；未知新设备自动分配从 `2000001` 起的独立 `uid`，同一设备重复登录返回同一账号；显式传入 `uid` 的请求保持原有逻辑。
+- 邀请绑定 `/api/app/mine/inviteBind` 与账号迁移 `/api/app/mine/migration/status|verify|confirm|cancel` 的写操作同时兼容查询参数 `uid` 与请求体 `uid`，修复未带查询参数时写入默认主账号的问题，保证邀请关系与迁移状态按账号隔离。
+- 多账号隔离自测 51 项全部通过：主账号 `1000001` 与新设备账号 A（`2000004`）、B（`2000005`）均可登录并拉取首页 12 个视频；新账号初始仅试看，主账号 VIP 可看完整内容；金币充值与解锁、会员购买与到期时间、播放模式、分片票据（跨账号返回 403）、下载额度、预售卡、收藏、动漫书架、关注/好友、作品发布与删除、反馈、个人资料、邀请码与邀请关系、账号迁移、签到、积分记录、任务状态、账单、提现均按账号隔离；A/B 各自可独立开通会员获得完整播放，主账号钱包与会员数据不受测试影响。
+- 验证：`node --check server.js` 通过；线上重启 `hg-drama-api` 后状态 `active`，多账号测试 51/51 通过；早期自测误写入主账号的邀请绑定关系已清理恢复。
