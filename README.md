@@ -108,3 +108,10 @@ systemd 单元使用临时用户并仅绑定回环地址。TLS 由现有 Caddy �
 - 好友列表：`GET /api/app/friend/list` 基于本人关注、粉丝及邀请绑定关系返回好友列表，字段兼容 `friendId/uid/name/portrait/remark`。
 - 上传配置：`GET /api/app/sts/upload/config` 返回本地存储上传配置，上传地址指向现有 `/api/app/vid/uploadStatic`。
 - 验证：`node --check server.js` 通过；线上 GET AI 模型列表/分类列表/记录列表正常返回，直播 POST 接口返回安全空结构，支付引导曝光、好友列表、上传配置均正常，`hg-drama-api` 为 `active`。
+
+## 2026-12-31 接口审计补齐
+
+- 新增 `POST /api/app/vid/play` 播放上报接口，记录用户播放行为到 `playRecords`；新增 `/api/app/vid/uploadDotJson` 返回成功。
+- 补齐 IM 基础 REST 接口：`/api/app/im/token`、`/api/app/im/user-id`、`/api/app/im/friend/ensure`、`/api/app/im/message/send`、`/api/app/im/ad`、`/api/app/im/domains/config`，IM 开关仍保持 `imEnabled:false`。
+- 新增 `/api/app/ping/store_url` 本地占位返回；新增 `/api/app/userDetail/batch` 本地批量用户资料查询。
+- 说明：直播官方接口当前返回参数错误，已做安全空数据兜底；真实广告 SDK、短信验证码、手机号一键登录、IM 长连接、真实支付 SDK 不在本轮范围内。

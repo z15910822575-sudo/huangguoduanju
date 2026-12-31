@@ -3595,6 +3595,72 @@ function createHttpServer() {
       return;
     }
 
+    if (pathname === '/api/app/vid/play') {
+      readJsonBody(request).then((body) => {
+        const uid = Number((body && body.uid) || searchParams.get('uid') || DEFAULT_UID);
+        const user = getUser(uid);
+        if (!Array.isArray(user.playRecords)) user.playRecords = [];
+        user.playRecords.unshift({ at: new Date().toISOString(), body: body || {} });
+        if (user.playRecords.length > 200) user.playRecords.length = 200;
+        saveAppState();
+        sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, isCan: true }));
+      }).catch(() => sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, isCan: true })));
+      return;
+    }
+
+    if (pathname === '/api/app/vid/uploadDotJson') {
+      request.resume();
+      sendJson(request, response, 200, encryptedResponse({ success: true, status: 1 }));
+      return;
+    }
+
+    if (pathname === '/api/app/im/token' || pathname === '/api/app/im/user-id') {
+      const uid = Number(searchParams.get('uid') || DEFAULT_UID);
+      const token = Buffer.from(`local:${uid}`).toString('base64');
+      if (pathname.endsWith('/token')) sendEncrypted(request, response, { token, imToken: token, userId: uid, uid, expireAt: new Date(Date.now() + 24 * 3600 * 1000).toISOString() });
+      else sendEncrypted(request, response, { userId: uid, uid, imUserId: uid, name: getUserProfile(uid).name || `用户${uid}` });
+      return;
+    }
+
+    if (pathname === '/api/app/im/friend/ensure') {
+      readJsonBody(request).then((body) => sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, ...(body && typeof body === 'object' ? body : {}) }))).catch(() => sendJson(request, response, 200, encryptedResponse({ success: true, status: 1 })));
+      return;
+    }
+
+    if (pathname === '/api/app/im/message/send') {
+      readJsonBody(request).then(() => sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, msg: '发送成功' }))).catch(() => sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, msg: '发送成功' })));
+      return;
+    }
+
+    if (pathname === '/api/app/im/ad') {
+      sendEncrypted(request, response, { list: [], hasNext: false, total: 0 });
+      return;
+    }
+
+    if (pathname === '/api/app/im/domains/config') {
+      sendEncrypted(request, response, { imEnabled: false, domains: [], socketURL: '', version: 1 });
+      return;
+    }
+
+    if (pathname === '/api/app/ping/store_url') {
+      sendEncrypted(request, response, { url: '', storeUrl: '', androidUrl: '', iosUrl: '' });
+      return;
+    }
+
+    if (pathname === '/api/app/userDetail/batch') {
+      const rawIds = String(searchParams.get('uids') || searchParams.get('ids') || searchParams.get('uid') || '');
+      const ids = rawIds.split(',').map((x) => Number(x.trim())).filter((n) => Number.isFinite(n) && n > 0);
+      const list = ids.map((id) => {
+        const p = getUserProfile(id);
+        return {
+          uid: id, id: String(id), name: p.name || `用户${id}`, portrait: p.portrait || '',
+          summary: p.summary || '', gender: p.gender || '', vipLevel: Number(getVipState(id) ? getVipState(id).level || 0 : 0),
+        };
+      });
+      sendEncrypted(request, response, { list, hasNext: false, total: list.length });
+      return;
+    }
+
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       request.resume();
       response.setHeader('allow', 'GET, HEAD');
