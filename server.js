@@ -52,6 +52,23 @@ const segmentPlanCache = new Map();
 const segmentBufferCache = new Map();
 const proxyGetCache = new Map();
 
+// 片源失效的视频在列表接口中暂时过滤，避免客户端反复加载失败；上游恢复后到期自动重试
+const badPlaybackVideos = new Map();
+for (const id of ['681b689505828daa49ed4d8c']) badPlaybackVideos.set(id, Date.now() + 7 * 86400000);
+function markBadPlaybackVideo(videoId, ttlMs = 24 * 60 * 60 * 1000) {
+  if (!videoId) return;
+  badPlaybackVideos.set(String(videoId), Date.now() + ttlMs);
+  if (badPlaybackVideos.size > 500) badPlaybackVideos.delete(badPlaybackVideos.keys().next().value);
+}
+function isBadPlaybackVideo(videoId) {
+  if (!videoId) return false;
+  const id = String(videoId);
+  const until = badPlaybackVideos.get(id);
+  if (!until) return false;
+  if (until <= Date.now()) { badPlaybackVideos.delete(id); return false; }
+  return true;
+}
+
 const officialTokenCache = { path: OFFICIAL_TOKEN_FILE, mtimeMs: -1, size: -1, token: '' };
 function readOfficialToken() {
   try {
@@ -1024,6 +1041,12 @@ function isPlayableVideoObject(item) {
 function rewriteContentVideos(value, uid = DEFAULT_UID, depth = 0) {
   if (!value || typeof value !== 'object' || depth > 8) return value;
   if (Array.isArray(value)) {
+    for (let i = value.length - 1; i >= 0; i -= 1) {
+      const item = value[i];
+      if (item && typeof item === 'object' && !Array.isArray(item) && item.id && isBadPlaybackVideo(item.id)) {
+        value.splice(i, 1);
+      }
+    }
     for (let i = 0; i < value.length; i += 1) {
       const item = value[i];
       if (isPlayableVideoObject(item)) {
@@ -1039,6 +1062,10 @@ function rewriteContentVideos(value, uid = DEFAULT_UID, depth = 0) {
   }
   for (const key of Object.keys(value)) {
     const child = value[key];
+    if (/^\d+$/.test(key) && child && typeof child === 'object' && !Array.isArray(child) && child.id && isBadPlaybackVideo(child.id)) {
+      delete value[key];
+      continue;
+    }
     if (child && typeof child === 'object') rewriteContentVideos(child, uid, depth + 1);
   }
   return value;
@@ -1395,7 +1422,13 @@ async function getVideoPlaylistData(videoId, uid = 0) {
     }
     const token = readOfficialToken();
     const playlistUrl = `${OFFICIAL_API_BASE}/api/app/vid/h5/m3u8/${info.sourceURL}?token=${encodeURIComponent(token)}&c=${encodeURIComponent(OFFICIAL_CDN_HOSTS[0])}`;
-    const raw = await officialFetch(playlistUrl.replace(OFFICIAL_API_BASE, ''), false);
+    let raw;
+    try {
+      raw = await officialFetch(playlistUrl.replace(OFFICIAL_API_BASE, ''), false);
+    } catch (error) {
+      if (/official HTTP (400|404|410)/.test(String(error && error.message || ''))) markBadPlaybackVideo(videoId);
+      throw error;
+    }
     console.log('[pl]', videoId, String(info.sourceURL || '').slice(0, 32), raw.length);
     const data = { raw: raw.toString('utf8'), info, expiresAt: Date.now() + 5 * 60 * 1000 };
     playbackCache.set(videoId, data);

@@ -237,3 +237,9 @@ systemd 单元使用临时用户并仅绑定回环地址。TLS 由现有 Caddy �
 - 问题原因：会员购买/发放只写入 `vip`，登录资料 `buildLoginProfile` 仅回填 `isVip/vipLevel/vipName/vipExpireDate` 等字段，`broadcastExpire` 一直保持默认 `0001-01-01T00:00:00Z`，`hasWhoringCard` 与 `whoringCard.hasWhoringCard` 一直为 `false`；客户端直播页按直播权益字段判断时，持有至尊永久卡仍被当作未解锁直播。
 - 修复：`buildLoginProfile` 对有效会员同步回填 `broadcastExpire = vipExpireDate`、`hasWhoringCard = true`、`whoringCard = {hasWhoringCard:true, detailInfo:[]}`；会员过期或关闭后自动恢复默认值，不影响普通账号。
 - 验证：`node --check server.js` 通过；本地构造 `1000001`（至尊永久卡）登录资料返回 `broadcastExpire=5312-06-15T01:15:24.443Z`、`hasWhoringCard=true`、`whoringCard.hasWhoringCard=true`；非会员账号仍为默认未解锁；线上部署后登录主账号 `1000001` 验证字段已生效，直播模块/主播列表/观看接口正常，`hg-drama-api` 为 `active`。
+
+## 2026-12-31 修复片源失效视频导致推荐/短剧加载失败
+
+- 问题定位：日志中 `GET /api/app/vid/m3u8/v/681b689505828daa49ed4d8c.m3u8` 返回 502；官方上游 `vid/info` 返回的片源地址经 `h5/m3u8` 拉取时固定返回 `400 {"data":"","msg":"文件系统异常"}`（两个官方 CDN 均相同），属于该视频上游源文件缺失，不是本地代理鉴权或转码问题。
+- 修复：新增片源失效黑名单 `badPlaybackVideos`，官方 `h5/m3u8` 返回 400/404/410 时自动记录该视频 ID（24 小时，最多 500 条），列表接口改写 `rewriteContentVideos` 时自动从 `list` 数组和 `vInfos` 数字键集合中过滤掉失效视频，避免客户端反复加载同一坏片；当前已确认失效的 `681b689505828daa49ed4d8c` 预置 7 天过滤，到期会自动重试，上游恢复后可重新展示。其他视频详情与播放接口不受影响，也不做错片替换。
+- 验证：`node --check server.js` 通过；本地临时实例验证 `/api/app/recommend/vid/list` 连续 8 次均返回 200、20 条且播放地址改写为本地 m3u8，未再出现失效视频 ID；`/api/app/media/drama/home?moduleId=6a9bf75234f94ed003a8fc63` 仍返回 `enabled:true`、20 条；线上部署后推荐列表、AI 短剧模块与直播接口均正常，`hg-drama-api` 为 `active`。
