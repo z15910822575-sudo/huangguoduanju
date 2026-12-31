@@ -1877,7 +1877,7 @@ function createHttpServer() {
       return;
     }
 
-    if (pathname === '/api/app/vid/m3u8sec' || pathname === '/api/app/vid/sec') {
+    if (pathname === '/api/app/vid/m3u8sec' || pathname === '/api/app/vid/sec' || pathname === '/api/app/vid/lsjsec') {
       const sendKeyBytes = (key) => {
         response.writeHead(200, {
           'content-type': 'application/octet-stream',
@@ -1887,17 +1887,18 @@ function createHttpServer() {
         });
         response.end(request.method === 'HEAD' ? undefined : key);
       };
-      if (pathname === '/api/app/vid/sec') {
-        const cached = keyCache.get('sec');
+      if (pathname === '/api/app/vid/sec' || pathname === '/api/app/vid/lsjsec') {
+        const keyType = pathname === '/api/app/vid/lsjsec' ? 'lsjsec' : 'sec';
+        const cached = keyCache.get(keyType);
         if (cached && cached.expiresAt > Date.now()) {
           sendKeyBytes(cached.key);
           return;
         }
         if (readOfficialToken()) {
-          officialFetch(`/api/app/vid/sec?token=${encodeURIComponent(readOfficialToken())}`, false)
+          officialFetch(`/api/app/vid/${keyType}?token=${encodeURIComponent(readOfficialToken())}`, false)
             .then((key) => {
               if (key.length !== 16) throw new Error('bad key');
-              keyCache.set('sec', { key, expiresAt: Date.now() + 5 * 60 * 1000 });
+              keyCache.set(keyType, { key, expiresAt: Date.now() + 5 * 60 * 1000 });
               sendKeyBytes(key);
             })
             .catch(() => {
@@ -2521,11 +2522,12 @@ function createHttpServer() {
         const order = creditRecharge(uid, pkg, orderId);
         const payUrl = `${LOCAL_PUBLIC_BASE}/pay/mock/${orderId}`;
         if (pathname === '/api/app/mine/recharge') {
-          sendJson(request, response, 200, encryptedResponse({ order, wallet: getUser(uid).wallet }));
+          sendJson(request, response, 200, encryptedResponse({ order, wallet: getUser(uid).wallet, mode: 'url', payType: 'online_pay', payUrl, url: payUrl }));
           return;
         }
         sendJson(request, response, 200, encryptedResponse({
           orderId, orderNo: orderId, payUrl, url: payUrl, qrcode: '', payStatus: 1, status: 1,
+          mode: 'url', payType: 'online_pay',
           amount: order.coins, coins: order.coins, money: order.money, packageId: pkg.id,
           order, wallet: getUser(uid).wallet,
         }));
@@ -2670,7 +2672,7 @@ function createHttpServer() {
         const before = (appState.socialPosts || []).length;
         appState.socialPosts = (appState.socialPosts || []).filter((p) => !(p && p.id === id && String(p.uid) === String(uid)));
         if (appState.socialPosts.length !== before) saveAppState();
-        sendJson(request, response, 200, encryptedResponse({ success: true, status: 1 }));
+        sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, deleted: before !== appState.socialPosts.length, msg: '删除成功', id }));
       }).catch(() => sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null }));
       return;
     }
@@ -3491,7 +3493,8 @@ function createHttpServer() {
     if (pathname === '/api/app/userDetail') {
       const targetUid = Number(searchParams.get('uid') || searchParams.get('userID') || searchParams.get('id') || DEFAULT_UID);
       const profile = buildLoginProfile({ uid: targetUid }, request);
-      const viewer = socialUser(DEFAULT_UID);
+      const viewerUid = Number(searchParams.get('viewerUid') || searchParams.get('myUid') || DEFAULT_UID);
+      const viewer = socialUser(viewerUid);
       profile.uid = targetUid;
       profile.isFollow = Boolean(viewer.follows && viewer.follows[String(targetUid)]);
       profile.hasFollowed = profile.isFollow;
@@ -3584,7 +3587,27 @@ function createHttpServer() {
         forwardParams.delete('uid');
         const query = forwardParams.toString() ? `?${forwardParams.toString()}` : '';
         try {
-          let data = await officialApiJsonPost(`${pathname}${query}`, payload);
+          let data;
+          if (pathname === '/api/app/media/search' || pathname === '/api/app/ai/undress/list') {
+            const getParams = new URLSearchParams(forwardParams);
+            for (const [k, v] of Object.entries(payload)) {
+              if (v === undefined || v === null || typeof v === 'object') continue;
+              getParams.set(k, String(v));
+            }
+            if (pathname === '/api/app/ai/undress/list') {
+              if (!getParams.get('pageNumber')) getParams.set('pageNumber', String(payload.pageNumber || payload.pageNum || payload.page || 1));
+              if (!getParams.get('pageSize')) getParams.set('pageSize', String(payload.pageSize || payload.size || 20));
+              if (!getParams.has('tagId')) getParams.set('tagId', String(payload.tagId || ''));
+              if (!getParams.get('showType')) getParams.set('showType', String(payload.showType || 10));
+            }
+            const getQuery = getParams.toString() ? `?${getParams.toString()}` : '';
+            data = await officialApiJson(`${pathname}${getQuery}`);
+            if (pathname === '/api/app/ai/undress/list' && (!data || typeof data !== 'object' || Array.isArray(data) || !Array.isArray(data.list))) {
+              data = { count: 0, list: [] };
+            }
+          } else {
+            data = await officialApiJsonPost(`${pathname}${query}`, payload);
+          }
           if (pathname.startsWith('/api/app/live/') && (!data || typeof data !== 'object' || Array.isArray(data))) {
             data = pathname.includes('/watch/')
               ? { id: '', name: '', coverImg: '', url: '', country: '', vidWidth: 0, vidHeight: 0, isOnline: false, isNew: false, viewCount: 0 }
@@ -3724,6 +3747,24 @@ function createHttpServer() {
         })
         .catch(() => {
           sendJson(request, response, 502, { code: 5020, msg: 'upstream unavailable', data: null });
+        });
+      return;
+    }
+
+    if ((request.method === 'GET' || request.method === 'HEAD') && readOfficialToken() && pathname === '/api/app/ai/undress/list') {
+      const forwardParams = new URLSearchParams(searchParams);
+      forwardParams.delete('uid');
+      if (!forwardParams.get('pageNumber')) forwardParams.set('pageNumber', '1');
+      if (!forwardParams.get('pageSize')) forwardParams.set('pageSize', '20');
+      if (!forwardParams.has('tagId')) forwardParams.set('tagId', '');
+      if (!forwardParams.get('showType')) forwardParams.set('showType', '10');
+      officialApiJson(`${pathname}?${forwardParams.toString()}`)
+        .then((data) => {
+          if (!data || typeof data !== 'object' || Array.isArray(data) || !Array.isArray(data.list)) data = { count: 0, list: [] };
+          sendJson(request, response, 200, encryptedResponse(data));
+        })
+        .catch(() => {
+          sendJson(request, response, 200, encryptedResponse({ count: 0, list: [] }));
         });
       return;
     }

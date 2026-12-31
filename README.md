@@ -122,3 +122,12 @@ systemd 单元使用临时用户并仅绑定回环地址。TLS 由现有 Caddy �
 - `/api/app/live/*` POST 转发时自动补齐：`time`、`anchor/watch` 的 `id`、`anchor/list` 的缺省 `id`/`tagId`/`showType=20`/分页参数，修复此前官方返回 `Param error` 的问题。
 - 直播官方异常兜底结构调整为：模块接口 `{module:[],recom:[]}`，主播列表 `{list:[],hasNext:false,total:0}`，观看详情返回空主播字段对象。
 - 线上验证：直播模块返回 7 个国家模块、6 组推荐主播；按国家模块查询主播列表返回 20 条真实主播且 `hasNext:true`；观看详情返回真实主播昵称、在线状态、HLS 地址和观看人数，`hg-drama-api` 为 `active`。
+
+## 2026-12-31 全接口自测与修复
+
+- 新增 `/api/app/vid/lsjsec` 密钥接口（16 字节原始密钥，带缓存），修复客户端请求该密钥接口返回 502 的问题。
+- `/api/app/mine/topay` 与 `/api/app/mine/recharge` 普通金币充值分支补充 `mode:"url"`、`payType:"online_pay"`、`payUrl/url`，与 VIP/预售在线支付分支保持一致。
+- `/api/app/media/search` POST 兼容：官方仅支持 GET，POST 时自动将请求体参数转为查询参数调用官方 GET，避免 502。
+- `/api/app/ai/undress/list` 兼容：POST 自动转官方 GET 并补齐 `tagId`、`showType=10`、`pageNumber`、`pageSize`；GET 补齐默认分页参数，并在官方返回异常数组时兜底 `{count:0,list:[]}`。
+- `/api/app/mine/publish/delete` 返回 `deleted`、`msg`、`id` 字段；`/api/app/userDetail` 支持 `viewerUid/myUid` 计算关注状态。
+- 线上全量自测 183 项：基础健康检查、配置、首页/模块/内容浏览、视频详情与真实播放列表/密钥/分片、搜索、短剧 feed/详情/下载授权、VIP/短剧卡/预售/金币解锁/模拟支付、签到任务积分兑换码、个人中心/邀请/账单/提现/背包/券/分享/证书/迁移、上传/社区/评论/点赞/收藏/关注/好友、AI 列表、直播模块/主播列表/观看、IM 基础接口、登录与 HTTPS 公网入口均通过；重复领取/重复绑定返回正常业务拦截码。
