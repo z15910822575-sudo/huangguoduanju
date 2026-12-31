@@ -557,6 +557,23 @@ function spendCoinsForDrama(uid, contentId, mediaId, info = {}) {
     h265Url: info.h265Url || info.previewH265Url || '',
     unlockedAt: now,
   };
+  if (!user.mediaBuys || typeof user.mediaBuys !== 'object' || Array.isArray(user.mediaBuys)) user.mediaBuys = {};
+  const buyKey = String(mediaId || contentId);
+  user.mediaBuys[buyKey] = {
+    ...(user.mediaBuys[buyKey] && typeof user.mediaBuys[buyKey] === 'object' ? user.mediaBuys[buyKey] : {}),
+    id: buyKey,
+    mediaId: buyKey,
+    contentId,
+    title: info.name || info.title || '',
+    name: info.name || info.title || '',
+    cover: info.cover || '',
+    coverThumb: info.coverThumb || info.cover || '',
+    playTime: Number(info.playTime || 0),
+    showType: info.showType !== undefined ? info.showType : info.mediaType,
+    mediaType: info.mediaType !== undefined ? info.mediaType : info.showType,
+    episodeNumber: Number(info.episodeNumber || 0),
+    unlockedAt: now,
+  };
   user.transactions.unshift({ type: 'drama_watch', contentId, mediaId: mediaId || '', coins: -price, money: 0, at: now });
   if (user.transactions.length > 200) user.transactions.length = 200;
   saveAppState();
@@ -744,6 +761,11 @@ function socialBodyIds(body) {
     if (text) ids.push(text);
   };
   if (body && typeof body === 'object') {
+    const commentTarget = body.cmtId || body.commentID || body.commentId || body.replyID || body.replyId;
+    if (commentTarget) {
+      add(commentTarget);
+      return [...new Set(ids)];
+    }
     for (const key of ['objIDs', 'objIds', 'ids', 'videoIDs', 'videoIds']) add(body[key]);
     if (!ids.length) {
       for (const key of ['videoID', 'videoId', 'videoID ', 'contentID', 'contentId', 'objID', 'objId', 'postID', 'postId', 'id', 'vid', 'targetID', 'targetId']) add(body[key]);
@@ -1204,6 +1226,18 @@ function socialResolveVideo(videoId, uid = DEFAULT_UID) {
   return socialApplyVideo({ id, title: '已保存内容', cover: '', coverThumb: '', playTime: 0, vidStatus: {} }, uid);
 }
 
+async function socialResolveVideoForList(videoId, uid = DEFAULT_UID) {
+  const resolved = socialResolveVideo(videoId, uid);
+  if (!resolved) return resolved;
+  const placeholder = resolved.title === '已保存内容' && !resolved.cover && !socialLocalPost(videoId);
+  if (!placeholder || !readOfficialToken()) return resolved;
+  try {
+    const info = await fetchVideoInfo(String(videoId));
+    if (info && info.id) return withLocalPlayback({ ...info }, uid);
+  } catch {}
+  return resolved;
+}
+
 function socialUserView(uid, viewerUid) {
   const user = socialUser(uid);
   const viewer = socialUser(viewerUid);
@@ -1584,6 +1618,12 @@ const LOCAL_DAILY_TASKS = [
   { id: '6815bdaa045fa89161067d91', title: '每日发布帖子 +10积分', img: 'cf230705/image/2qe/2e/2ax/8w/5d83fb7dbb5dbd0ffea8cda8d3d0510c.png', type: 4, desc: '社区发布帖子领取奖励', link: 'yinseinner://Community_module?id=650c153ec8adc51465ea1b4a', countdownType: 0 },
 ];
 
+const CLIENT_COMPLETABLE_TASK_IDS = new Set([
+  '6a38b92237d2f2cb678b8924',
+  '68134a95abf672f142d9b71c',
+  '6815bd02045fa89161067d8e',
+]);
+
 const LOCAL_ONCE_TASKS = [
   { id: '68144470045fa89161067c5f', title: '购买VIP +100积分', img: 'cf230705/image/hl/o1/11n/im/f826b146f65febd8c97d3390799d4ff3.png', type: 0, prizes: null, desc: '购买任意VIP即可获得', link: 'yinseinner://vip_page', countdownType: 0 },
   { id: '6815bd02045fa89161067d8e', title: '下载APP+10积分', img: 'cf230705/image/qp/wu/2ra/uc/077bbc03b06ade0760fbfaaa248f5977.png', type: 2, prizes: null, desc: '下载app获得奖励', link: 'https://dxgifrmf7ic2z.cloudfront.net/?dc=FLRW', countdownType: 0 },
@@ -1709,8 +1749,8 @@ function buildGrowthTaskView(uid, task, scope, status) {
   const item = {
     ...task,
     status: Number(status || 0),
-    startAt: task.dailyWindow ? `${today}T02:00:00+08:00` : '0001-01-01T00:00:00Z',
-    endAt: task.dailyWindow ? `${today}T02:01:00+08:00` : '0001-01-01T00:00:00Z',
+    startAt: task.dailyWindow ? `${today}T00:00:00+08:00` : '0001-01-01T00:00:00Z',
+    endAt: task.dailyWindow ? `${today}T23:59:59+08:00` : '0001-01-01T00:00:00Z',
   };
   if (scope === 'once') item.prizes = task.prizes || null;
   delete item.dailyWindow;
@@ -1728,7 +1768,7 @@ function getGrowthTaskList(uid) {
     if (!user.taskState.once[task.id]) {
       if (task.title.includes('VIP') && isVipActive(uid)) { user.taskState.once[task.id] = 1; onceChanged = true; }
       else if (task.title.includes('绑定手机') && profile.mobile) { user.taskState.once[task.id] = 1; onceChanged = true; }
-      else if (task.title.includes('充值') && Array.isArray(user.orders) && user.orders.length > 0) { user.taskState.once[task.id] = 1; onceChanged = true; }
+      else if (task.title.includes('充值') && Array.isArray(user.orders) && user.orders.some((o) => o && o.type === 'recharge' && Number(o.status) === 1)) { user.taskState.once[task.id] = 1; onceChanged = true; }
     }
   }
   if (onceChanged) saveAppState();
@@ -3690,7 +3730,20 @@ function createHttpServer() {
           sendJson(request, response, 200, growthError(4009, '无效请求', '非法请求'));
           return;
         }
-        // Never trust task/do from the client: task completion is written only by server-side events.
+        const user = ensureGrowthState(uid);
+        resetDailyTasks(user, localDateKey());
+        if (CLIENT_COMPLETABLE_TASK_IDS.has(taskId)) {
+          const scope = foundDaily ? 'daily' : 'once';
+          const map = scope === 'daily' ? user.taskState.daily : user.taskState.once;
+          if (Number(map[taskId] || 0) === 0) {
+            map[taskId] = 1;
+            saveAppState();
+          }
+          console.log('[task-do]', uid, taskId, 'completed');
+          sendJson(request, response, 200, encryptedResponse({ success: true, status: 1, msg: '任务已完成', taskID: taskId, taskId }));
+          return;
+        }
+        // Client-reported tasks without a server-side event keep requiring the real action.
         console.log('[task-do-denied]', uid, taskId);
         sendJson(request, response, 200, growthError(4009, '任务需完成对应操作后领取', '请完成对应行为后重试'));
       }).catch(() => sendJson(request, response, 400, { code: 4000, msg: 'bad request', data: null }));
@@ -3719,8 +3772,11 @@ function createHttpServer() {
           return;
         }
         if (status !== 1) {
-          sendJson(request, response, 200, growthError(4009, '无效请求', '非法请求'));
-          return;
+          if (!CLIENT_COMPLETABLE_TASK_IDS.has(taskId)) {
+            sendJson(request, response, 200, growthError(4009, '无效请求', '非法请求'));
+            return;
+          }
+          map[taskId] = 1;
         }
         const points = growthTaskPoints(task.title);
         grantIntegral(uid, points, task.title);
@@ -4054,9 +4110,14 @@ function createHttpServer() {
       const uid = Number(searchParams.get('uid') || DEFAULT_UID);
       const user = socialUser(uid);
       const source = pathname === '/api/app/mine/collect/infoList' ? user.collects : user.likes;
-      const ids = Object.keys(source || {});
-      const list = ids.map((id) => socialResolveVideo(id, uid)).filter(Boolean);
-      sendEncrypted(request, response, { list, hasNext: false, total: list.length });
+      const ids = Object.keys(source || {}).slice(0, 200);
+      Promise.all(ids.map((id) => socialResolveVideoForList(id, uid))).then((items) => {
+        const list = items.filter(Boolean);
+        sendJson(request, response, 200, encryptedResponse({ list, hasNext: false, total: list.length }));
+      }).catch(() => {
+        const list = ids.map((id) => socialResolveVideo(id, uid)).filter(Boolean);
+        sendJson(request, response, 200, encryptedResponse({ list, hasNext: false, total: list.length }));
+      });
       return;
     }
 
@@ -4085,8 +4146,14 @@ function createHttpServer() {
       if (request.method === 'GET' || request.method === 'HEAD') {
         const uid = Number(searchParams.get('uid') || DEFAULT_UID);
         const user = socialUser(uid);
-        const list = Object.keys(user.collects || {}).map((id) => socialResolveVideo(id, uid)).filter(Boolean);
-        sendEncrypted(request, response, { list, hasNext: false, total: list.length });
+        const ids = Object.keys(user.collects || {}).slice(0, 200);
+        Promise.all(ids.map((id) => socialResolveVideoForList(id, uid))).then((items) => {
+          const list = items.filter(Boolean);
+          sendJson(request, response, 200, encryptedResponse({ list, hasNext: false, total: list.length }));
+        }).catch(() => {
+          const list = ids.map((id) => socialResolveVideo(id, uid)).filter(Boolean);
+          sendJson(request, response, 200, encryptedResponse({ list, hasNext: false, total: list.length }));
+        });
         return;
       }
       readJsonBody(request).then((body) => {
