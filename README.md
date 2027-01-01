@@ -303,3 +303,11 @@ systemd 单元使用临时用户并仅绑定回环地址。TLS 由现有 Caddy �
 - 域名配置 `DOMAIN_CONFIG.ads.adsInfoList` 清空为空数组，`/api/app/ping/domain` 与 `/ping/domain/refresh` 不再下发启动页/弹窗广告数据。
 - 拦截 `/api/app/ads/` 全部接口，不再转发官方广告 SDK：`POST /api/app/ads/bootstrap` 返回 `{"enabled":false}`，`GET /api/app/ads/list` 返回 `{"ads":[]}`，其他广告接口返回空对象 `{}`。
 - 验证：`node --check server.js` 通过；线上 `/api/app/ping/domain` 返回 `ads.adsInfoList=0`、`ssp=false`；`/api/app/ads/bootstrap` 返回 `enabled:false`，`/api/app/ads/list` 返回 `ads:[]`，首页仍正常返回视频，`hg-drama-api` 为 `active`。
+
+
+## 2027-01-01 完整播放分片改走官方 CDN 直连（混合模式）
+
+- 完整播放（`mode=full`）的 m3u8 中不再把 TS 分片改写为本地 `/api/app/vid/seg/...` 代理地址，而是返回官方播放列表里的 CDN 签名分片地址（`mkkhsja.kuqawj.cn` / `sgdhsja.kuqawj.cn`，带 `md` 过期签名），客户端直接向官方 CDN 拉分片，节省服务器带宽。
+- 播放列表和密钥仍走本地严格鉴权：m3u8 由本地服务端按 `uid + vid + mode + ticket` 鉴权生成；`#EXT-X-KEY` 的 URI 仍改写为本地 `/api/app/vid/<keyType>` 密钥接口，并保留官方原播放列表的 `IV` 与 `MEDIA-SEQUENCE` 语义，确保客户端用本地密钥按官方 IV 解密 CDN 分片。
+- 试看模式（`mode=preview`）与异常回退路径仍走本地 `/api/app/vid/seg/...` 代理，试看时长和严格鉴权逻辑不变；设置环境变量 `HG_DIRECT_CDN_SEGMENTS=0` 可一键回退全量本地代理。
+- 验证：`node --check server.js` 通过；线上主账号验证 `lsjsec`（显式 IV）、`sec`（无 IV）、`m3u8sec` 三个视频的 m3u8 均返回官方 CDN `.ts` 地址，本地密钥接口返回 16 字节，直接访问 CDN 分片返回 200，按本地密钥与官方 IV 解密后首字节均为 `0x47`；试看模式仍返回本地代理分片地址，`hg-drama-api` 为 `active`。

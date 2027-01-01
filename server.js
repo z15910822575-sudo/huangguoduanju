@@ -1418,6 +1418,7 @@ function buildPlaylistForAccess(text, info, videoId, uid, mode) {
   const keyUrl = `/api/app/vid/${plan.keyType}?uid=${encodeURIComponent(uid)}&vid=${encodeURIComponent(videoId)}&mode=${mode}&ticket=${ticket}`;
   const localKeyLine = `#EXT-X-KEY:METHOD=AES-128,URI="${keyUrl}",IV=0x00000000000000000000000000000000`;
   const lines = text.split(/\r?\n/);
+  const originalKeyLine = lines.find((line) => line.startsWith('#EXT-X-KEY:')) || '';
   if (mode === 'preview') {
     const entries = [];
     let pendingInf = '';
@@ -1435,18 +1436,26 @@ function buildPlaylistForAccess(text, info, videoId, uid, mode) {
     plan.previewCount = index;
     return ['#EXTM3U', '#EXT-X-VERSION:3', '#EXT-X-MEDIA-SEQUENCE:0', '#EXT-X-TARGETDURATION:6', localKeyLine, ...entries, '#EXT-X-ENDLIST', ''].join('\n');
   }
+  const directCdnSegments = process.env.HG_DIRECT_CDN_SEGMENTS !== '0'
+    && /URI="[^"]*"/.test(originalKeyLine)
+    && plan.urls.length > 0
+    && plan.urls.every((url) => /^https?:\/\//.test(url));
+  const keyLine = directCdnSegments ? originalKeyLine.replace(/URI="[^"]*"/, `URI="${keyUrl}"`) : localKeyLine;
   let index = 0;
   let keyInjected = false;
   const output = lines.map((line) => {
     if (line.startsWith('#EXT-X-KEY:')) {
       keyInjected = true;
-      return localKeyLine;
+      return keyLine;
     }
-    if (/^https?:\/\//.test(line)) return proxyUrl(index++);
+    if (/^https?:\/\//.test(line)) {
+      const current = index++;
+      return directCdnSegments ? plan.urls[current] : proxyUrl(current);
+    }
     return line;
   }).join('\n');
   if (keyInjected) return output;
-  return output.replace(/(#EXT-X-TARGETDURATION:[^\n]*\n)/, `$1${localKeyLine}\n`);
+  return output.replace(/(#EXT-X-TARGETDURATION:[^\n]*\n)/, `$1${keyLine}\n`);
 }
 
 async function getSegmentKey(keyType) {
