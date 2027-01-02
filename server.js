@@ -2405,13 +2405,10 @@ function encryptedResponse(data) {
   };
 }
 
-// 短剧试看/播放走本地播放链路：官方 /video/play 只返回相对 m3u8 路径，客户端会直接拼到
-// /api/app/vid/m3u8/ 下并请求无票据的密钥接口。将 drama 的 policy.source 改写为本地 playback 路径。
+// /video/play 的官方响应无论短剧还是普通视频都会返回相对 m3u8 路径（如 JHA-...），客户端会直接拼到
+// /api/app/vid/m3u8/ 下并请求无票据的密钥接口，导致 /api/app/vid/sec 403。统一改写为本地 playback 路径。
 function rewriteDramaVideoPlayWrapper(wrapper, body) {
   if (!wrapper || wrapper.code !== 200 || !wrapper.hash || typeof wrapper.data !== 'string') return wrapper;
-  const videoType = String((body && body.videoType) || '').trim().toLowerCase();
-  const subId = String((body && (body.subId || body.contentId)) || '').trim();
-  if (videoType !== 'drama' || !/^[A-Za-z0-9_-]{1,64}$/.test(subId)) return wrapper;
   let payload;
   try {
     payload = JSON.parse(decryptHashData(wrapper.data));
@@ -2419,7 +2416,16 @@ function rewriteDramaVideoPlayWrapper(wrapper, body) {
     return wrapper;
   }
   if (!payload || typeof payload !== 'object' || !payload.policy || typeof payload.policy !== 'object') return wrapper;
-  payload.policy = { ...payload.policy, source: `v/${subId}.m3u8` };
+  const source = typeof payload.policy.source === 'string' ? payload.policy.source.trim() : '';
+  if (!source || /^(?:https?:)?\/\//i.test(source) || !/\.m3u8(?:$|\?)/i.test(source)) return wrapper;
+  const input = body && typeof body === 'object' ? body : {};
+  const videoType = String(input.videoType || payload.videoType || '').trim().toLowerCase();
+  const candidates = videoType === 'drama'
+    ? [input.subId, input.contentId, payload.subId, payload.videoId]
+    : [payload.videoId, input.videoId, input.vid, input.contentId, input.subId, payload.subId];
+  const videoId = candidates.map((v) => String(v || '').trim()).find((v) => /^[A-Za-z0-9_-]{1,64}$/.test(v)) || '';
+  if (!videoId || source === `v/${videoId}.m3u8`) return wrapper;
+  payload.policy = { ...payload.policy, source: `v/${videoId}.m3u8` };
   return encryptedResponse(payload);
 }
 

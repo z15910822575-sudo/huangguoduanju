@@ -337,3 +337,10 @@ systemd 单元使用临时用户并仅绑定回环地址。TLS 由现有 Caddy �
 - 播放列表和密钥仍走本地严格鉴权：m3u8 由本地服务端按 `uid + vid + mode + ticket` 鉴权生成；`#EXT-X-KEY` 的 URI 仍改写为本地 `/api/app/vid/<keyType>` 密钥接口，并保留官方原播放列表的 `IV` 与 `MEDIA-SEQUENCE` 语义，确保客户端用本地密钥按官方 IV 解密 CDN 分片。
 - 试看模式（`mode=preview`）与异常回退路径仍走本地 `/api/app/vid/seg/...` 代理，试看时长和严格鉴权逻辑不变；设置环境变量 `HG_DIRECT_CDN_SEGMENTS=0` 可一键回退全量本地代理。
 - 验证：`node --check server.js` 通过；线上主账号验证 `lsjsec`（显式 IV）、`sec`（无 IV）、`m3u8sec` 三个视频的 m3u8 均返回官方 CDN `.ts` 地址，本地密钥接口返回 16 字节，直接访问 CDN 分片返回 200，按本地密钥与官方 IV 解密后首字节均为 `0x47`；试看模式仍返回本地代理分片地址，`hg-drama-api` 为 `active`。
+
+
+## 2027-01-02 修复普通视频 `/video/play` 返回官方相对 m3u8 导致资源加载失败
+
+- 问题定位：部分普通视频（`videoType=video`）播放时客户端仍会请求 `POST /api/app/video/play`。此前仅改写 `videoType=drama` 的 `policy.source`，普通视频返回官方相对路径 `JHA-4002/tk1/...m3u8`，客户端拼成 `/api/app/vid/m3u8/JHA-4002/...` 后由通用 m3u8 代理原样透传官方播放列表，其中的密钥 URI 指向本地 `/api/app/vid/sec` 但不带本地播放票据，返回 403 `{code:4030}`，表现为「资源加载失败」。
+- 修复：`rewriteDramaVideoPlayWrapper` 改为对所有 `/video/play` 成功响应统一解密检查 `policy.source`：仅当来源为相对 m3u8 地址时改写为本地 `v/<videoId>.m3u8`。短剧优先取 `subId/contentId`，普通视频优先取响应内 `videoId`（兼容请求体 `videoId/vid`）；绝对 URL 或其他类型来源保持原样。
+- 验证：`node --check server.js` 通过；线上部署后使用测试账号 `2000017` 复测普通视频 `69fdd3d3465d5308cba5b1c9`、`696f7eea4788f348ecfbb9fa`：`/video/play` 返回 `policy.source=v/<id>.m3u8`，m3u8 200、本地密钥 200/16 字节、首分片 200；短剧 `6ad72615da3b840efcdd9aa2` 播放链路同样正常；`hg-drama-api` 为 `active`。
