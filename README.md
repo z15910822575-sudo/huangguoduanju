@@ -4,6 +4,15 @@
 
 ## 最近更新
 
+### 2027-01-02：官方账号 token 自动续期
+
+- 新增官方账号自动续期：从 systemd 私有环境变量读取官方刷新凭据（`HG_OFFICIAL_ACCOUNT_UID`、`HG_OFFICIAL_DEV_ID`、`HG_OFFICIAL_DEV_TYPE`、`HG_OFFICIAL_DEV_TOKEN`、`HG_OFFICIAL_SYS_TYPE`、`HG_OFFICIAL_VER`、`HG_OFFICIAL_BUILD_ID`、`HG_OFFICIAL_DEVICE_MODEL`、`HG_OFFICIAL_SID`），凭据不写入代码、不进入 Git。
+- 生效范围：官方 API JSON（GET/POST）、`/api/app/video/play`、播放列表（m3u8）、密钥获取接口在遇到登录失效（HTTP 401/403、wrapper code 401/5009、登录凭证失效/过期提示、token 缺失）时自动调用官方 `POST /api/app/mine/login` 重新登录，保存新 token 并重试原请求一次；更换 PLAYER 侧 token 无需重启服务。
+- 刷新保护：同一时间只允许一个刷新任务（single-flight），失败后 30 秒冷却；新 token 备份旧值到状态目录 `official_token.bak` 后写入 `0600` 权限文件；默认 token 文件年龄超过 12 小时会在健康检查时主动刷新（`HG_OFFICIAL_REFRESH_MAX_AGE_MS` 可调，最小 60 秒，默认 43200000）。刷新后的 token 写入 systemd `StateDirectory`（`official_token.txt`），读取时优先使用状态目录并兼容回退旧 `official_token.txt`，适配 `ProtectSystem=strict` 只读 `/www` 的线上沙箱。
+- 健康检查：`GET /healthz` 新增 `officialTokenRefresh` 字段（`configured`、`lastAttemptAt`、`lastSuccessAt`、`lastError`、`lastReason`），便于确认续期配置与最近一次结果。
+- 安全与兼容：原有 `HG_APP_TOKEN_SECRET` App 鉴权、会员/短剧卡/单剧解锁判定、播放票据 `uid/vid/mode/ticket` 校验、混合 CDN 模式及试看策略均未改动；刷新凭据只从 `/etc/hg-drama-api/official-account.env`（`600 root:root`）加载。
+- 验证：`node --check server.js` 通过；隔离候选实例验证启动时无效 token 自动刷新（`lastReason:"api-json"`）、运行时破坏 token 后 `/api/app/video/play` 自动刷新并返回 200、新 token 文件 `600` 且可继续取 m3u8/密钥/分片；线上部署后 `/healthz` 返回 `officialToken:"ok"`、`officialTokenRefresh.configured:true`、`lastReason:"api-json"`；线上回环测试 `uid=2000017` 非会员试看 `/video/play` 200 且 `policy.source=v/6ad72615da3b840efcdd9aa2.m3u8`，m3u8 `200 mode=preview`，密钥 16 字节，分片 267904 字节；`uid=1000001` m3u8 `200 mode=full`，密钥与分片正常。
+
 ### 2027-01-02：非会员短剧试看加载失败修复（`/api/app/video/play` 本地化播放源）
 
 - 问题原因：非会员打开收费短剧试看时，`media_content/info` 已返回本地 `previewVideoUrl`，但客户端随后调用 `POST /api/app/video/play` 并直接使用响应里的 `policy.source`（官方相对路径 `JHA-4002/tk1/...m3u8`），拼出 `/api/app/vid/m3u8/JHA-4002/...` 并请求无票据的 `/api/app/vid/sec`，被密钥接口的 `uid/vid/mode/ticket` 校验返回 403，表现为「试看加载失败，请点击重试」。

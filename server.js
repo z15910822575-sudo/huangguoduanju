@@ -43,6 +43,39 @@ const OFFICIAL_TOKEN_FILE = path.join(__dirname, 'official_token.txt');
 const OFFICIAL_CDN_HOSTS = ['https://mkkhsja.kuqawj.cn', 'https://sgdhsja.kuqawj.cn'];
 const LOCAL_PUBLIC_BASE = 'https://38.76.211.134';
 const OFFICIAL_X_USER_AGENT = 'DevID%3Dhj2_5c931374d8f6d7f0%3BDevType%3Ddada%3A37%3Aid%3DCP2A.260605.016%3BSysType%3Dandroid%3BVer%3D2.0.2%3BBuildID%3Djjwy.cousa.bmwrm';
+const OFFICIAL_ACCOUNT_CONFIG = {
+  uid: Number(String(process.env.HG_OFFICIAL_ACCOUNT_UID || '').trim()),
+  devID: String(process.env.HG_OFFICIAL_DEV_ID || '').trim(),
+  devType: String(process.env.HG_OFFICIAL_DEV_TYPE || '').trim(),
+  devToken: String(process.env.HG_OFFICIAL_DEV_TOKEN || '').trim(),
+  sysType: String(process.env.HG_OFFICIAL_SYS_TYPE || '').trim() || 'android',
+  ver: String(process.env.HG_OFFICIAL_VER || '').trim() || '2.0.2',
+  buildID: String(process.env.HG_OFFICIAL_BUILD_ID || '').trim() || 'jjwy.cousa.bmwrm',
+  deviceModel: String(process.env.HG_OFFICIAL_DEVICE_MODEL || '').trim() || '24129PN74C',
+  sid: String(process.env.HG_OFFICIAL_SID || '').trim() || '452c62ef789f4fdd8781f49714425278',
+};
+function officialAccountConfigured() {
+  const c = OFFICIAL_ACCOUNT_CONFIG;
+  return Number.isFinite(c.uid) && c.uid > 0 && Boolean(c.devID && c.devType && c.devToken && c.sysType && c.ver);
+}
+function officialXUserAgent() {
+  const c = OFFICIAL_ACCOUNT_CONFIG;
+  if (!officialAccountConfigured()) return OFFICIAL_X_USER_AGENT;
+  return `DevID%3D${encodeURIComponent(c.devID)}%3BDevType%3D${encodeURIComponent(c.devType)}%3BSysType%3D${encodeURIComponent(c.sysType)}%3BVer%3D${encodeURIComponent(c.ver)}%3BBuildID%3D${encodeURIComponent(c.buildID)}`;
+}
+function officialApiHeaders(token, extra = {}) {
+  return {
+    'user-agent': 'Dart/3.10 (dart:io)',
+    'accept-encoding': 'identity',
+    ...(token ? { authorization: token } : {}),
+    device: 'android',
+    devicemodel: OFFICIAL_ACCOUNT_CONFIG.deviceModel,
+    sid: OFFICIAL_ACCOUNT_CONFIG.sid,
+    'x-api-key': `timestamp=${Math.floor(Date.now() / 1000)};sign=0000000000000000000000000000000000000000;nonce=${crypto.randomUUID()}`,
+    'x-user-agent': officialXUserAgent(),
+    ...extra,
+  };
+}
 const playbackCache = new Map();
 const playbackInfoCache = new Map();
 const playbackInflight = new Map();
@@ -72,16 +105,27 @@ function isBadPlaybackVideo(videoId) {
 
 const officialTokenCache = { path: OFFICIAL_TOKEN_FILE, mtimeMs: -1, size: -1, token: '' };
 const officialTokenHealth = { ok: null, checkedAt: 0, error: '', warningLogged: false };
+function officialTokenStateFile() {
+  return STATE_DIR ? path.join(STATE_DIR, 'official_token.txt') : '';
+}
+function activeOfficialTokenFile() {
+  const stateFile = officialTokenStateFile();
+  if (stateFile) {
+    try { fs.accessSync(stateFile, fs.constants.F_OK); return stateFile; } catch {}
+  }
+  return OFFICIAL_TOKEN_FILE;
+}
 function readOfficialToken() {
+  const file = activeOfficialTokenFile();
   try {
-    const stat = fs.statSync(OFFICIAL_TOKEN_FILE);
-    if (officialTokenCache.path === OFFICIAL_TOKEN_FILE
+    const stat = fs.statSync(file);
+    if (officialTokenCache.path === file
       && officialTokenCache.mtimeMs === stat.mtimeMs
       && officialTokenCache.size === stat.size) {
       return officialTokenCache.token;
     }
-    const token = fs.readFileSync(OFFICIAL_TOKEN_FILE, 'utf8').trim();
-    officialTokenCache.path = OFFICIAL_TOKEN_FILE;
+    const token = fs.readFileSync(file, 'utf8').trim();
+    officialTokenCache.path = file;
     officialTokenCache.mtimeMs = stat.mtimeMs;
     officialTokenCache.size = stat.size;
     officialTokenCache.token = token;
@@ -101,6 +145,95 @@ function decryptHashData(data) {
   const { key, iv } = deriveKeyIv(nonce);
   const decipher = crypto.createDecipheriv('aes-256-cbc', key, iv);
   return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+}
+
+const officialTokenRefresh = { inFlight: null, lastAttemptAt: 0, lastSuccessAt: 0, lastError: '', lastReason: '' };
+const OFFICIAL_REFRESH_COOLDOWN_MS = 30 * 1000;
+const OFFICIAL_REFRESH_MAX_AGE_MS = Math.max(
+  60 * 1000,
+  Number(process.env.HG_OFFICIAL_REFRESH_MAX_AGE_MS || 12 * 60 * 60 * 1000) || 12 * 60 * 60 * 1000,
+);
+function makeOfficialAuthError(message) {
+  const error = new Error(message);
+  error.code = 'OFFICIAL_AUTH_INVALID';
+  return error;
+}
+function isOfficialAuthError(error) {
+  if (!error) return false;
+  if (error.code === 'OFFICIAL_AUTH_INVALID') return true;
+  const message = String(error.message || error);
+  return /^official HTTP 401\b/i.test(message) || /^official token missing\b/i.test(message) || /official code (401|5009)\b/.test(message);
+}
+function officialAuthErrorFromWrapper(wrapper) {
+  if (!wrapper || typeof wrapper !== 'object') return null;
+  const code = Number(wrapper.code);
+  if (!Number.isFinite(code) || code === 200) return null;
+  const msg = String(wrapper.msg || '');
+  if (code === 401 || code === 5009 || /登录凭证|登录失效|登录已过期|未登录|token.*(?:无效|过期|失效)/i.test(msg)) {
+    return makeOfficialAuthError(`official code ${wrapper.code}${msg ? `: ${msg}` : ''}`);
+  }
+  return null;
+}
+function writeOfficialTokenFile(token) {
+  const oldToken = readOfficialToken();
+  const target = officialTokenStateFile() || OFFICIAL_TOKEN_FILE;
+  try {
+    if (STATE_DIR && oldToken && oldToken !== token) {
+      try { fs.writeFileSync(path.join(STATE_DIR, 'official_token.bak'), oldToken, { mode: 0o600 }); } catch {}
+    }
+  } catch {}
+  fs.writeFileSync(target, token, { mode: 0o600 });
+  try { fs.chmodSync(target, 0o600); } catch {}
+  const stat = fs.statSync(target);
+  officialTokenCache.path = target;
+  officialTokenCache.mtimeMs = stat.mtimeMs;
+  officialTokenCache.size = stat.size;
+  officialTokenCache.token = token;
+}
+async function refreshOfficialToken(reason = 'manual') {
+  if (officialTokenRefresh.inFlight) return officialTokenRefresh.inFlight;
+  if (!officialAccountConfigured()) throw new Error('official refresh credentials not configured');
+  if (officialTokenRefresh.lastError && Date.now() - officialTokenRefresh.lastAttemptAt < OFFICIAL_REFRESH_COOLDOWN_MS) {
+    throw new Error(`official refresh cooldown: ${officialTokenRefresh.lastError}`);
+  }
+  officialTokenRefresh.lastAttemptAt = Date.now();
+  officialTokenRefresh.lastReason = reason;
+  const c = OFFICIAL_ACCOUNT_CONFIG;
+  const task = (async () => {
+    const response = await fetch(`${OFFICIAL_API_BASE}/api/app/mine/login`, {
+      method: 'POST',
+      headers: officialApiHeaders('', { 'content-type': 'application/json' }),
+      body: JSON.stringify({ devID: c.devID, devType: c.devType, sysType: c.sysType, ver: c.ver, uid: c.uid, devToken: c.devToken }),
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!response.ok) throw new Error(`official login HTTP ${response.status}`);
+    const wrapper = await response.json();
+    if (!wrapper || Number(wrapper.code) !== 200) {
+      throw new Error(`official login code ${wrapper && wrapper.code}${wrapper && wrapper.msg ? `: ${wrapper.msg}` : ''}`);
+    }
+    let data = wrapper.data;
+    if (wrapper.hash && typeof data === 'string') data = JSON.parse(decryptHashData(data));
+    const user = data && typeof data === 'object' && data.user ? data.user : data;
+    const token = String((user && user.token) || (data && data.token) || '').trim();
+    if (!token || token.split('.').length !== 3) throw new Error('official login token missing');
+    writeOfficialTokenFile(token);
+    officialTokenRefresh.lastSuccessAt = Date.now();
+    officialTokenRefresh.lastError = '';
+    officialTokenHealth.ok = true;
+    officialTokenHealth.checkedAt = Date.now();
+    officialTokenHealth.error = '';
+    officialTokenHealth.warningLogged = false;
+    console.log('[official-token] refreshed', reason, 'len=' + token.length, 'uid=' + (Number(user && user.uid) || c.uid));
+    return token;
+  })().catch((error) => {
+    officialTokenRefresh.lastError = error && error.message ? error.message : String(error);
+    console.warn('[official-token] refresh failed:', officialTokenRefresh.lastError);
+    throw error;
+  }).finally(() => {
+    officialTokenRefresh.inFlight = null;
+  });
+  officialTokenRefresh.inFlight = task;
+  return task;
 }
 
 const MEDIA_UPSTREAM_MAX_CONCURRENCY = 4;
@@ -155,16 +288,7 @@ async function officialFetch(pathname, useApiHeaders) {
   const token = readOfficialToken();
   if (!token) throw new Error('official token missing');
   const headers = useApiHeaders
-    ? {
-        'user-agent': 'Dart/3.10 (dart:io)',
-        'accept-encoding': 'identity',
-        authorization: token,
-        device: 'android',
-        devicemodel: '24129PN74C',
-        sid: '452c62ef789f4fdd8781f49714425278',
-        'x-api-key': `timestamp=${Math.floor(Date.now() / 1000)};sign=0000000000000000000000000000000000000000;nonce=${crypto.randomUUID()}`,
-        'x-user-agent': OFFICIAL_X_USER_AGENT,
-      }
+    ? officialApiHeaders(token)
     : {
         'user-agent': 'ExoPlayer',
         'accept-encoding': 'identity',
@@ -172,7 +296,11 @@ async function officialFetch(pathname, useApiHeaders) {
   const url = `${OFFICIAL_API_BASE}${pathname}`;
   if (useApiHeaders) {
     const response = await fetch(url, { headers, signal: AbortSignal.timeout(20000) });
-    if (!response.ok) throw new Error(`official HTTP ${response.status}`);
+    if (!response.ok) {
+      await response.arrayBuffer().catch(() => {});
+      if (response.status === 401) throw makeOfficialAuthError(`official HTTP ${response.status}`);
+      throw new Error(`official HTTP ${response.status}`);
+    }
     return Buffer.from(await response.arrayBuffer());
   }
   try {
@@ -183,9 +311,11 @@ async function officialFetch(pathname, useApiHeaders) {
   }
 }
 
-async function officialApiJson(pathname, options) {
+async function fetchOfficialApiJsonOnce(pathname, options) {
   const raw = await officialFetch(pathname, true);
   const wrapper = JSON.parse(raw.toString('utf8'));
+  const authError = officialAuthErrorFromWrapper(wrapper);
+  if (authError) throw authError;
   if (options && options.requireSuccess && wrapper && wrapper.code !== undefined && Number(wrapper.code) !== 200) {
     throw new Error(`official code ${wrapper.code}${wrapper.msg ? `: ${wrapper.msg}` : ''}`);
   }
@@ -196,8 +326,30 @@ async function officialApiJson(pathname, options) {
   return data;
 }
 
+async function officialApiJson(pathname, options) {
+  try {
+    return await fetchOfficialApiJsonOnce(pathname, options);
+  } catch (error) {
+    if (!isOfficialAuthError(error)) throw error;
+    await refreshOfficialToken('api-json');
+    return fetchOfficialApiJsonOnce(pathname, options);
+  }
+}
+
 async function checkOfficialTokenHealth() {
   const checkedAt = Date.now();
+  if (officialAccountConfigured()) {
+    try {
+      let aged = true;
+      try {
+        const stat = fs.statSync(activeOfficialTokenFile());
+        aged = Date.now() - stat.mtimeMs >= OFFICIAL_REFRESH_MAX_AGE_MS;
+      } catch {}
+      if (aged) await refreshOfficialToken('scheduled-refresh');
+    } catch (error) {
+      console.warn('[official-token] scheduled refresh failed:', error && error.message ? error.message : String(error));
+    }
+  }
   try {
     if (!readOfficialToken()) throw new Error('official token missing');
     const home = await officialApiJson('/api/app/vid/home/new/list?pageNumber=1&pageSize=1', { requireSuccess: true });
@@ -217,40 +369,64 @@ async function checkOfficialTokenHealth() {
     officialTokenHealth.error = error && error.message ? error.message : String(error);
     if (!officialTokenHealth.warningLogged) {
       officialTokenHealth.warningLogged = true;
-      console.warn('[official-token] invalid or expired; update official_token.txt:', officialTokenHealth.error);
+      console.warn('[official-token] invalid or expired:', officialTokenHealth.error);
     }
   }
   return officialTokenHealth;
 }
 
-async function officialApiJsonPost(pathname, body) {
+async function fetchOfficialApiJsonPostOnce(pathname, body) {
   const token = readOfficialToken();
   if (!token) throw new Error('official token missing');
-  const headers = {
-    'user-agent': 'Dart/3.10 (dart:io)',
-    'accept-encoding': 'identity',
-    authorization: token,
-    device: 'android',
-    devicemodel: '24129PN74C',
-    sid: '452c62ef789f4fdd8781f49714425278',
-    'x-api-key': `timestamp=${Math.floor(Date.now() / 1000)};sign=0000000000000000000000000000000000000000;nonce=${crypto.randomUUID()}`,
-    'x-user-agent': OFFICIAL_X_USER_AGENT,
-    'content-type': 'application/json',
-  };
   const response = await fetch(`${OFFICIAL_API_BASE}${pathname}`, {
     method: 'POST',
-    headers,
+    headers: officialApiHeaders(token, { 'content-type': 'application/json' }),
     body: JSON.stringify(body || {}),
     signal: AbortSignal.timeout(20000),
   });
-  if (!response.ok) throw new Error(`official HTTP ${response.status}`);
+  if (!response.ok) {
+    await response.arrayBuffer().catch(() => {});
+    if (response.status === 401) throw makeOfficialAuthError(`official HTTP ${response.status}`);
+    throw new Error(`official HTTP ${response.status}`);
+  }
   const raw = Buffer.from(await response.arrayBuffer());
   const wrapper = JSON.parse(raw.toString('utf8'));
+  const authError = officialAuthErrorFromWrapper(wrapper);
+  if (authError) throw authError;
   const data = wrapper.hash && typeof wrapper.data === 'string'
     ? JSON.parse(decryptHashData(wrapper.data))
     : wrapper.data;
   if (!data) throw new Error('official empty data');
   return data;
+}
+
+async function officialApiJsonPost(pathname, body) {
+  try {
+    return await fetchOfficialApiJsonPostOnce(pathname, body);
+  } catch (error) {
+    if (!isOfficialAuthError(error)) throw error;
+    await refreshOfficialToken('api-json-post');
+    return fetchOfficialApiJsonPostOnce(pathname, body);
+  }
+}
+
+async function fetchOfficialVideoPlay(urlPath, body, token) {
+  if (!token) throw new Error('official token missing');
+  const response = await fetch(`${OFFICIAL_API_BASE}${urlPath}`, {
+    method: 'POST',
+    headers: officialApiHeaders(token, { 'content-type': 'application/json' }),
+    body: JSON.stringify(body || {}),
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!response.ok) {
+    await response.arrayBuffer().catch(() => {});
+    if (response.status === 401) throw makeOfficialAuthError(`official HTTP ${response.status}`);
+    throw new Error(`official HTTP ${response.status}`);
+  }
+  const wrapper = await response.json();
+  const authError = officialAuthErrorFromWrapper(wrapper);
+  if (authError) throw authError;
+  return wrapper;
 }
 
 const VIDEO_PRICE_COINS = 10;
@@ -1458,6 +1634,24 @@ function buildPlaylistForAccess(text, info, videoId, uid, mode) {
   return output.replace(/(#EXT-X-TARGETDURATION:[^\n]*\n)/, `$1${keyLine}\n`);
 }
 
+async function fetchOfficialKeyWithRefresh(keyType) {
+  let token = readOfficialToken();
+  if (!token) {
+    if (!officialAccountConfigured()) throw new Error('official token missing');
+    token = await refreshOfficialToken('key-missing');
+  }
+  try {
+    return await officialFetch(`/api/app/vid/${keyType}?token=${encodeURIComponent(token)}`, false);
+  } catch (error) {
+    const message = String((error && error.message) || error || '');
+    if (officialAccountConfigured() && (/^official HTTP (401|403)\b/.test(message) || /^official token missing\b/.test(message))) {
+      await refreshOfficialToken('key-auth');
+      return officialFetch(`/api/app/vid/${keyType}?token=${encodeURIComponent(readOfficialToken())}`, false);
+    }
+    throw error;
+  }
+}
+
 async function getSegmentKey(keyType) {
   const cached = keyCache.get(keyType);
   if (cached && cached.expiresAt > Date.now()) return cached.key;
@@ -1468,9 +1662,9 @@ async function getSegmentKey(keyType) {
       if (local.length === 16) key = local;
     } catch {}
   }
-  if (!key && readOfficialToken()) {
+  if (!key && (readOfficialToken() || officialAccountConfigured())) {
     try {
-      const fetched = await officialFetch(`/api/app/vid/${keyType}?token=${encodeURIComponent(readOfficialToken())}`, false);
+      const fetched = await fetchOfficialKeyWithRefresh(keyType);
       if (fetched.length === 16) key = fetched;
     } catch {}
   }
@@ -1559,17 +1753,38 @@ async function getVideoPlaylistData(videoId, uid = 0) {
       playbackInfoCache.set(videoId, info);
       if (playbackInfoCache.size > 300) playbackInfoCache.delete(playbackInfoCache.keys().next().value);
     }
-    const token = readOfficialToken();
-    const playlistUrl = `${OFFICIAL_API_BASE}/api/app/vid/h5/m3u8/${info.sourceURL}?token=${encodeURIComponent(token)}&c=${encodeURIComponent(OFFICIAL_CDN_HOSTS[0])}`;
+    const fetchPlaylist = async () => {
+      let token = readOfficialToken();
+      if (!token) {
+        if (!officialAccountConfigured()) throw new Error('official token missing');
+        token = await refreshOfficialToken('playlist-missing');
+      }
+      const playlistPath = `/api/app/vid/h5/m3u8/${info.sourceURL}?token=${encodeURIComponent(token)}&c=${encodeURIComponent(OFFICIAL_CDN_HOSTS[0])}`;
+      return officialFetch(playlistPath, false);
+    };
+    const looksLikeAuthText = (text) => /"code"\s*:\s*(401|5009)\b/.test(text)
+      || /登录凭证|登录失效|登录已过期/.test(text);
     let raw;
     try {
-      raw = await officialFetch(playlistUrl.replace(OFFICIAL_API_BASE, ''), false);
+      raw = await fetchPlaylist();
     } catch (error) {
-      if (/official HTTP (400|404|410)/.test(String(error && error.message || ''))) markBadPlaybackVideo(videoId);
-      throw error;
+      const message = String(error && error.message || '');
+      if (officialAccountConfigured() && (/^official HTTP (401|403)\b/.test(message) || /^official token missing\b/.test(message))) {
+        await refreshOfficialToken('playlist-auth');
+        raw = await fetchPlaylist();
+      } else {
+        if (/official HTTP (400|404|410)/.test(message)) markBadPlaybackVideo(videoId);
+        throw error;
+      }
+    }
+    let text = raw.toString('utf8');
+    if (looksLikeAuthText(text) && officialAccountConfigured()) {
+      await refreshOfficialToken('playlist-auth-text');
+      raw = await fetchPlaylist();
+      text = raw.toString('utf8');
     }
     console.log('[pl]', videoId, String(info.sourceURL || '').slice(0, 32), raw.length);
-    const data = { raw: raw.toString('utf8'), info, expiresAt: Date.now() + 5 * 60 * 1000 };
+    const data = { raw: text, info, expiresAt: Date.now() + 5 * 60 * 1000 };
     playbackCache.set(videoId, data);
     if (playbackCache.size > 200) playbackCache.delete(playbackCache.keys().next().value);
     return data;
@@ -3320,8 +3535,8 @@ function createHttpServer() {
         sendKey(cached.key);
         return;
       }
-      if (readOfficialToken()) {
-        officialFetch(`/api/app/vid/${keyType}?token=${encodeURIComponent(readOfficialToken())}`, false)
+      if (readOfficialToken() || officialAccountConfigured()) {
+        fetchOfficialKeyWithRefresh(keyType)
           .then((key) => {
             if (key.length !== 16) throw new Error('bad key');
             keyCache.set(keyType, { key, expiresAt: Date.now() + 5 * 60 * 1000 });
@@ -3363,8 +3578,8 @@ function createHttpServer() {
           sendKeyBytes(cached.key);
           return;
         }
-        if (readOfficialToken()) {
-          officialFetch(`/api/app/vid/${keyType}?token=${encodeURIComponent(readOfficialToken())}`, false)
+        if (readOfficialToken() || officialAccountConfigured()) {
+          fetchOfficialKeyWithRefresh(keyType)
             .then((key) => {
               if (key.length !== 16) throw new Error('bad key');
               keyCache.set(keyType, { key, expiresAt: Date.now() + 5 * 60 * 1000 });
@@ -5223,24 +5438,14 @@ function createHttpServer() {
     if (pathname === '/api/app/video/play' && request.method === 'POST') {
       readJsonBody(request).then(async (body) => {
         try {
-          const token = readOfficialToken();
-          if (!token) throw new Error('no token');
-          const res = await fetch(`${OFFICIAL_API_BASE}${request.url}`, {
-            method: 'POST',
-            headers: {
-              'content-type': 'application/json',
-              'accept-encoding': 'identity',
-              authorization: token,
-              device: 'android',
-              devicemodel: '24129PN74C',
-              sid: '452c62ef789f4fdd8781f49714425278',
-              'x-api-key': `timestamp=${Math.floor(Date.now() / 1000)};sign=0000000000000000000000000000000000000000;nonce=${crypto.randomUUID()}`,
-              'x-user-agent': OFFICIAL_X_USER_AGENT,
-            },
-            body: JSON.stringify(body),
-            signal: AbortSignal.timeout(15000),
-          });
-          const wrapper = await res.json();
+          let wrapper;
+          try {
+            wrapper = await fetchOfficialVideoPlay(request.url, body, readOfficialToken());
+          } catch (error) {
+            if (!isOfficialAuthError(error)) throw error;
+            await refreshOfficialToken('video-play');
+            wrapper = await fetchOfficialVideoPlay(request.url, body, readOfficialToken());
+          }
           if (wrapper && wrapper.code === 200) {
             sendJson(request, response, 200, rewriteDramaVideoPlayWrapper(wrapper, body));
             return;
@@ -5427,6 +5632,13 @@ function createHttpServer() {
         stage: 'bootstrap',
         officialToken: officialTokenHealth.ok === null ? 'unknown' : (officialTokenHealth.ok ? 'ok' : 'invalid'),
         officialTokenCheckedAt: officialTokenHealth.checkedAt || null,
+        officialTokenRefresh: {
+          configured: officialAccountConfigured(),
+          lastAttemptAt: officialTokenRefresh.lastAttemptAt || null,
+          lastSuccessAt: officialTokenRefresh.lastSuccessAt || null,
+          lastError: officialTokenRefresh.lastError || '',
+          lastReason: officialTokenRefresh.lastReason || '',
+        },
       });
       return;
     }
