@@ -4,6 +4,16 @@
 
 ## 最近更新
 
+### 2027-01-02：金币解锁与余额明细展示修复（`/api/app/mine/zhangdan` 对齐官方字段）
+
+- 排查结论：金币解锁本身已正常扣费。线上 `uid=2000017` 连续解锁短剧第 2～9 集均记录 `[drama-buy] ... ok full existing=false`，每集扣 28 金币并写入 `drama_watch` 流水（`coins=-28`）；余额从充值后的 1154 降至 986，`consumption=224`，`dramaUnlocks` 与 `transactions` 均已落盘。此前用户看到「余额明细都是 0 / 没花金币」是账单接口返回结构未对齐官方字段导致客户端无法正确展示。
+- 修复内容：
+  - `buildBillEntry` 补齐官方账单字段：`uid`、`purchaseOrder`、`amount`、`actualAmount`、`realAmount`、`integral`、`actualIntegral`、`realIntegral`、`tranType`、`tranTypeInt`、`fruitCoinBalance`、`createdAt` 等；`createdAt` 统一输出 `+08:00` 北京时间；解锁流水的 `amount/actualAmount/realAmount` 均为金币变动（如 `-28`），不再缺字段被客户端当 0。
+  - 修正金额口径：`amount` 统一使用金币变动，不再把充值金额（分）当作金币变动值；`fruitCoinBalance` 按当前余额逐条回推每一笔交易后的余额。
+  - 修正账单汇总：`income` / `expenditure` 改为按金币流水汇总，`expenditure` 保留负号（与官方返回一致）；保留兼容字段 `incomeCoins` / `expenditureCoins`。
+  - 未改动金币解锁扣费逻辑和会员规则：普通账号按每集 28 金币扣费，至尊卡/VIP 仍按原会员权益免金币解锁。
+- 验证：`node --check server.js` 通过；线上接口实测 `uid=2000017` 钱包 `amount=986`、`consumption=224`，`/api/app/mine/zhangdan` 返回 `income:"1210.00"`、`expenditure:"-224.00"`，最新 `drama_watch` 记录 `amount=-28`、`actualAmount=-28`、`realAmount="-28"`、`fruitCoinBalance=986`，列表按时间倒序展示每集解锁扣费。
+
 ### 2027-01-02：官方账号 token 自动续期
 
 - 新增官方账号自动续期：从 systemd 私有环境变量读取官方刷新凭据（`HG_OFFICIAL_ACCOUNT_UID`、`HG_OFFICIAL_DEV_ID`、`HG_OFFICIAL_DEV_TYPE`、`HG_OFFICIAL_DEV_TOKEN`、`HG_OFFICIAL_SYS_TYPE`、`HG_OFFICIAL_VER`、`HG_OFFICIAL_BUILD_ID`、`HG_OFFICIAL_DEVICE_MODEL`、`HG_OFFICIAL_SID`），凭据不写入代码、不进入 Git。

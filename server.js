@@ -725,29 +725,58 @@ function inviteUserSummary(u) {
   };
 }
 
-function buildBillEntry(t, index) {
-  const at = t && (t.at || t.createdAt || t.time) || '';
+function formatBillTime(value) {
+  const date = new Date(value || Date.now());
+  if (Number.isNaN(date.getTime())) return '';
+  return new Date(date.getTime() + 8 * 3600000).toISOString().replace('Z', '+08:00');
+}
+
+function buildBillEntry(t, index, uid = 0, coinBalance = 0) {
+  const at = formatBillTime(t && (t.at || t.createdAt || t.time));
   const coins = Number(t && t.coins || 0);
   const money = Number(t && t.money || 0);
+  const integral = Number(t && t.integral || 0);
   const type = String(t && t.type || '');
   const titleMap = {
     watch: '金币解锁视频', drama_watch: '金币解锁短剧', recharge: '充值', reward: '奖励发放',
     checkin: '签到奖励', withdraw: '提现', integral: '积分兑换',
   };
+  const title = String(t && (t.title || t.desc || titleMap[type]) || '账户变动');
+  const desc = String(t && (t.desc || t.title || titleMap[type]) || '账户变动');
+  const tranTypeIntMap = { checkin: 42, reward: 42, recharge: 41, watch: 50, drama_watch: 51, withdraw: 60, integral: 42 };
+  const realAmount = type === 'recharge' || type === 'withdraw'
+    ? (money / 100).toFixed(2).replace(/\.00$/, '')
+    : String(coins);
   return {
     id: String(t && (t.orderId || t.id) || `${type || 'tx'}-${index || 0}-${at}`),
+    uid: Number(uid || 0),
+    purchaseOrder: String(t && t.orderId || ''),
+    productID: null,
     type,
-    title: String(t && (t.title || t.desc || titleMap[type]) || '账户变动'),
-    desc: String(t && (t.desc || t.title || titleMap[type]) || ''),
+    title,
+    tranType: title,
+    tranTypeInt: Number(tranTypeIntMap[type] || 0),
+    desc,
     coins,
-    integral: Number(t && t.integral || 0),
-    money,
-    amount: money || coins,
+    amount: coins,
+    actualAmount: coins,
+    realAmount,
+    integral,
+    actualIntegral: integral,
+    realIntegral: String(integral),
+    money: String(money || 0),
+    wlRealAmount: '0',
     status: 1,
     orderId: String(t && t.orderId || ''),
     videoId: String(t && t.videoId || ''),
     contentId: String(t && (t.contentId || '') || ''),
     packageId: String(t && t.packageId || ''),
+    fruitCoin: 0,
+    fruitCoinBalance: Number(coinBalance || 0),
+    downloadCount: 0,
+    lotteryTimes: 0,
+    aiMatePoint: 0,
+    realAiMatePoint: 0,
     createdAt: at,
     at,
   };
@@ -4939,7 +4968,7 @@ function createHttpServer() {
         if (type === 'recharge' || type === 'withdraw') return false;
         return Number(t.coins || 0) > 0 || Number(t.money || 0) > 0 || Number(t.integral || 0) > 0 || ['reward', 'checkin'].includes(type);
       });
-      const list = incomes.map((t, i) => buildBillEntry(t, i));
+      const list = incomes.map((t, i) => buildBillEntry(t, i, uid));
       sendEncrypted(request, response, { list, hasNext: false, total: list.length });
       return;
     }
@@ -5005,18 +5034,18 @@ function createHttpServer() {
           return d.getMonth() + 1 === month && d.getFullYear() === year;
         });
       }
-      const list = txs.map((t, i) => buildBillEntry(t, i));
+      let runningBalance = Number(user.wallet.amount || 0);
+      const list = txs.map((t, i) => {
+        const entry = buildBillEntry(t, i, uid, runningBalance);
+        runningBalance -= Number(t && t.coins || 0);
+        return entry;
+      });
       const incomeCoins = txs.reduce((acc, t) => acc + Math.max(0, Number(t.coins || 0)), 0);
       const expendCoins = txs.reduce((acc, t) => acc + Math.min(0, Number(t.coins || 0)), 0);
-      const incomeMoney = txs.reduce((acc, t) => {
-        const type = String(t && t.type || '');
-        if (type === 'recharge' || type === 'withdraw') return acc;
-        return acc + Math.max(0, Number(t && t.money || 0));
-      }, 0);
       sendEncrypted(request, response, {
-        income: (incomeMoney / 100).toFixed(2),
+        income: incomeCoins.toFixed(2),
         incomeCoins,
-        expenditure: (Math.abs(expendCoins || Number(user.wallet.consumption || 0)) / 10).toFixed(2),
+        expenditure: expendCoins.toFixed(2),
         expenditureCoins: Math.abs(expendCoins),
         hasNext: false,
         list,
