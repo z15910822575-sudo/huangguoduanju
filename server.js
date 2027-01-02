@@ -2543,6 +2543,90 @@ function activateVip(uid, product) {
   return vip;
 }
 
+
+const PAY_CHANNEL_KEYS = ['alipay', 'wechat', 'usdt'];
+const PAY_CHANNEL_DEFAULTS = {
+  alipay: {
+    key: 'alipay', name: '支付宝', enabled: true, mode: 'mock',
+    appId: '', merchantId: '', gateway: 'https://openapi.alipay.com/gateway.do',
+    privateKey: '', publicKey: '', checkoutUrl: '', notifyUrl: '', returnUrl: '', callbackSecret: '', remark: '',
+  },
+  wechat: {
+    key: 'wechat', name: '微信支付', enabled: true, mode: 'mock',
+    appId: '', mchId: '', apiV3Key: '', certSerial: '', privateKey: '',
+    checkoutUrl: '', notifyUrl: '', returnUrl: '', callbackSecret: '', remark: '',
+  },
+  usdt: {
+    key: 'usdt', name: 'USDT', enabled: true, mode: 'mock',
+    network: 'TRC20', address: '', apiKey: '', rate: '',
+    checkoutUrl: '', notifyUrl: '', callbackSecret: '', remark: '',
+  },
+};
+const ADMIN_MODULE_DEFAULTS = {
+  video: { title: '短视频', enabled: true, desc: '普通视频浏览、播放、金币解锁与下载' },
+  drama: { title: '短剧', enabled: true, desc: '短剧首页、剧集解锁与播放' },
+  live: { title: '直播', enabled: true, desc: '官方直播模块代理' },
+  ai: { title: 'AI 创作', enabled: true, desc: 'AI 模块与工具入口' },
+  community: { title: '社区', enabled: true, desc: '帖子、评论、点赞与反馈' },
+  im: { title: 'IM 消息', enabled: false, desc: '当前为本地占位，未接官方 IM' },
+  download: { title: '下载', enabled: true, desc: '视频下载额度与授权' },
+  ads: { title: '广告', enabled: false, desc: '已按要求关闭，后台保留开关' },
+  withdraw: { title: '提现', enabled: true, desc: '提现申请与审核' },
+  invite: { title: '邀请', enabled: true, desc: '邀请码、绑定与奖励' },
+  checkin: { title: '签到与任务', enabled: true, desc: '签到、积分任务与兑换' },
+  search: { title: '搜索', enabled: true, desc: '视频/短剧搜索' },
+  novel: { title: '小说', enabled: true, desc: '小说入口与内容' },
+  payment: { title: '支付', enabled: true, desc: '支付宝 / 微信 / USDT 三通道' },
+};
+
+function normalizePayChannelKey(value) {
+  if (value === null || value === undefined) return '';
+  const text = String(value).trim();
+  if (!text) return '';
+  const raw = text.toLowerCase().replace(/[\s_-]+/g, '');
+  if (PAY_CHANNEL_KEYS.includes(raw)) return raw;
+  if (/alipay|ali|zfb|zhifubao/.test(raw) || /支付宝/.test(text)) return 'alipay';
+  if (/wechat|weixin|wxpay|wx/.test(raw) || /微信/.test(text)) return 'wechat';
+  if (/usdt|tether|trc20|erc20|omni/.test(raw) || /泰达/.test(text)) return 'usdt';
+  return '';
+}
+
+function adminEnsureSettings() {
+  if (!appState.adminSettings || typeof appState.adminSettings !== 'object' || Array.isArray(appState.adminSettings)) appState.adminSettings = {};
+  const s = appState.adminSettings;
+  if (!s.paymentChannels || typeof s.paymentChannels !== 'object' || Array.isArray(s.paymentChannels)) s.paymentChannels = {};
+  for (const key of PAY_CHANNEL_KEYS) {
+    const def = PAY_CHANNEL_DEFAULTS[key];
+    const cur = s.paymentChannels[key] && typeof s.paymentChannels[key] === 'object' && !Array.isArray(s.paymentChannels[key]) ? s.paymentChannels[key] : {};
+    const merged = { ...def, ...cur, key };
+    if (!['mock', 'external', 'disabled'].includes(merged.mode)) merged.mode = 'mock';
+    merged.enabled = merged.enabled !== false;
+    s.paymentChannels[key] = merged;
+  }
+  if (!s.modules || typeof s.modules !== 'object' || Array.isArray(s.modules)) s.modules = {};
+  for (const [key, def] of Object.entries(ADMIN_MODULE_DEFAULTS)) {
+    const cur = s.modules[key] && typeof s.modules[key] === 'object' && !Array.isArray(s.modules[key]) ? s.modules[key] : {};
+    s.modules[key] = { ...def, ...cur };
+  }
+  return s;
+}
+
+function choosePayChannelKey(body) {
+  const channels = adminEnsureSettings().paymentChannels;
+  let requested = '';
+  if (body && typeof body === 'object') {
+    for (const field of ['payChannel', 'channel', 'payMethod', 'payWay', 'payment', 'payType']) {
+      if (body[field] !== undefined && body[field] !== null && body[field] !== '') {
+        requested = normalizePayChannelKey(body[field]);
+        if (requested) break;
+      }
+    }
+  }
+  if (requested && channels[requested] && channels[requested].enabled !== false && channels[requested].mode !== 'disabled') return requested;
+  const fallback = PAY_CHANNEL_KEYS.find((key) => channels[key] && channels[key].enabled !== false && channels[key].mode !== 'disabled');
+  return fallback || 'alipay';
+}
+
 const PAY_MOCK_SECRET_ENV = String(process.env.HG_PAY_MOCK_SECRET || '').trim();
 const PAY_MOCK_SECRET = PAY_MOCK_SECRET_ENV || crypto.randomBytes(32).toString('hex');
 if (!PAY_MOCK_SECRET_ENV) console.warn('[security] HG_PAY_MOCK_SECRET not set; using ephemeral mock payment secret');
@@ -2551,7 +2635,20 @@ function payMockToken(orderId) {
 }
 
 function orderPayUrl(order) {
-  return `${LOCAL_PUBLIC_BASE}/pay/mock/${encodeURIComponent(order.orderId)}?t=${encodeURIComponent(order.mockToken || payMockToken(order.orderId))}`;
+  const channels = adminEnsureSettings().paymentChannels;
+  const channelKey = normalizePayChannelKey(order && order.payChannel) || 'alipay';
+  const channel = channels[channelKey] || channels.alipay || {};
+  if (channel.mode === 'external' && channel.checkoutUrl) {
+    return String(channel.checkoutUrl)
+      .replace(/\{orderId\}/g, encodeURIComponent(order.orderId))
+      .replace(/\{orderNo\}/g, encodeURIComponent(order.orderId))
+      .replace(/\{money\}/g, encodeURIComponent(String(order.money || 0)))
+      .replace(/\{amount\}/g, encodeURIComponent(String(order.money || 0)))
+      .replace(/\{uid\}/g, encodeURIComponent(String(order.uid || 0)));
+  }
+  if (channel.mode === 'disabled') return '';
+  const base = `${LOCAL_PUBLIC_BASE}/pay/mock/${encodeURIComponent(order.orderId)}?t=${encodeURIComponent(order.mockToken || payMockToken(order.orderId))}`;
+  return `${base}&channel=${encodeURIComponent(channel.key || channelKey)}`;
 }
 
 function createPendingOrder(uid, options) {
@@ -2561,6 +2658,8 @@ function createPendingOrder(uid, options) {
   const prefix = type === 'vip' ? 'VIP' : (type === 'presale' ? 'PRESALE' : 'HG');
   const orderId = `${prefix}${Date.now()}${crypto.randomBytes(4).toString('hex')}`;
   const now = new Date().toISOString();
+  const payChannel = normalizePayChannelKey(options.payChannel) || 'alipay';
+  const channelCfg = adminEnsureSettings().paymentChannels[payChannel] || PAY_CHANNEL_DEFAULTS[payChannel] || PAY_CHANNEL_DEFAULTS.alipay;
   const order = {
     orderId,
     id: orderId,
@@ -2574,6 +2673,9 @@ function createPendingOrder(uid, options) {
     coins: Number(options.coins || 0),
     money: Number(options.money || 0),
     amount: Number(options.amount || options.coins || options.money || 0),
+    payChannel,
+    payChannelName: channelCfg.name || payChannel,
+    payChannelMode: channelCfg.mode || 'mock',
     status: 0,
     payStatus: 0,
     paid: false,
@@ -2865,6 +2967,149 @@ function adminAllWithdrawals() {
   return list;
 }
 
+
+function adminModulesView() {
+  const settings = adminEnsureSettings();
+  return Object.keys(ADMIN_MODULE_DEFAULTS).map((key) => {
+    const cur = settings.modules[key] || {};
+    const def = ADMIN_MODULE_DEFAULTS[key];
+    return {
+      key,
+      title: cur.title || def.title,
+      enabled: cur.enabled !== false,
+      desc: cur.desc || def.desc,
+      defaultEnabled: def.enabled !== false,
+      updatedAt: cur.updatedAt || null,
+    };
+  });
+}
+
+function adminVipProductsView() {
+  const out = [];
+  const groups = LOCAL_VIP_PRODUCT && Array.isArray(LOCAL_VIP_PRODUCT.list) ? LOCAL_VIP_PRODUCT.list : [];
+  for (const group of groups) {
+    if (!group || typeof group !== 'object') continue;
+    const items = Array.isArray(group.list) ? group.list : (Array.isArray(group.productList) ? group.productList : (Array.isArray(group.products) ? group.products : []));
+    for (const item of items) {
+      if (!item || typeof item !== 'object') continue;
+      out.push({
+        productID: item.productID || '',
+        productName: item.productName || item.newName || '',
+        position: group.position || group.positionName || '',
+        productType: Number(item.productType || item.type || 0),
+        vipLevel: Number(item.vipLevel || 0),
+        duration: Number(item.duration || 0),
+        originalPrice: Number(item.originalPrice || 0),
+        discountedPrice: Number(item.discountedPrice || item.price || 0),
+        desc: item.desc || '',
+      });
+    }
+  }
+  return out;
+}
+
+function adminProductsView() {
+  return {
+    vipProducts: adminVipProductsView(),
+    rechargePackages: (RECHARGE_PACKAGES || []).map((p) => ({ ...p })),
+    presaleProductId: PRESALE_PRODUCT_ID,
+  };
+}
+
+function adminTasksView() {
+  return {
+    daily: (LOCAL_DAILY_TASKS || []).map((t) => ({ ...t })),
+    once: (LOCAL_ONCE_TASKS || []).map((t) => ({ ...t })),
+    checkinRewards: (LOCAL_CHECKIN_REWARDS || []).map((r) => ({ ...r })),
+  };
+}
+
+function adminFeatureStats() {
+  const users = adminAllUsers();
+  const sumKeys = (field) => users.reduce((n, u) => n + Object.keys((u && u[field] && typeof u[field] === 'object') ? u[field] : {}).length, 0);
+  return {
+    users: users.length,
+    videoUnlocks: sumKeys('unlocks'),
+    dramaUnlocks: sumKeys('dramaUnlocks'),
+    mediaBuys: sumKeys('mediaBuys'),
+    mediaBookshelf: sumKeys('mediaBookshelf'),
+    posts: Array.isArray(appState.socialPosts) ? appState.socialPosts.length : 0,
+    comments: Array.isArray(appState.socialComments) ? appState.socialComments.length : 0,
+    feedback: Array.isArray(appState.feedback) ? appState.feedback.length : 0,
+    withdrawals: adminAllWithdrawals().length,
+    checkinUsers: users.filter((u) => u && u.checkin && u.checkin.lastDate).length,
+    invitedUsers: users.filter((u) => u && u.invitedBy).length,
+    taskCompleted: users.reduce((n, u) => n + (u && u.taskState && u.taskState.once && typeof u.taskState.once === 'object' ? Object.values(u.taskState.once).filter(Boolean).length : 0), 0),
+  };
+}
+
+function adminPaymentChannelsView() {
+  const settings = adminEnsureSettings();
+  const orders = adminAllOrders();
+  const channels = PAY_CHANNEL_KEYS.map((key) => {
+    const c = settings.paymentChannels[key];
+    const list = orders.filter((o) => String(o.payChannel || '') === key);
+    const paid = list.filter((o) => Number(o.payStatus || o.status || 0) >= 1);
+    return {
+      ...c,
+      callbackPath: `/api/pay/callback/${key}`,
+      mockPath: `/pay/mock/{orderId}`,
+      stats: {
+        orders: list.length,
+        paidOrders: paid.length,
+        pendingOrders: list.filter((o) => Number(o.status || o.payStatus || 0) === 0).length,
+        paidAmount: paid.reduce((sum, o) => sum + Number(o.money || 0), 0),
+      },
+    };
+  });
+  const paidOrders = orders.filter((o) => Number(o.payStatus || o.status || 0) >= 1);
+  const pendingOrders = orders.filter((o) => Number(o.status || o.payStatus || 0) === 0);
+  return {
+    channels,
+    summary: {
+      totalOrders: orders.length,
+      paidOrders: paidOrders.length,
+      pendingOrders: pendingOrders.length,
+      paidAmount: paidOrders.reduce((sum, o) => sum + Number(o.money || 0), 0),
+    },
+    modes: [
+      { key: 'mock', name: '模拟支付（当前可用）', desc: '使用本地签名支付页，支付后自动回调结算' },
+      { key: 'external', name: '外部支付（真实通道预留）', desc: '按 checkoutUrl 模板跳转，回调走 /api/pay/callback/<channel>' },
+      { key: 'disabled', name: '停用', desc: '客户端选择该通道时回退到其他可用通道' },
+    ],
+    callbackNote: '真实支付回调统一走 POST /api/pay/callback/<channel>；签名使用通道 callbackSecret，未配置时回退环境变量 HG_PAY_CALLBACK_SECRET，HMAC-SHA256 校验请求体。',
+  };
+}
+
+function adminContentPayload() {
+  const records = (Array.isArray(HOME_VIDEOS) ? HOME_VIDEOS : []).map((v) => ({
+    id: v.id, title: v.title, playTime: v.playTime, status: v.status,
+    sourceURL: v.sourceURL, cover: v.cover, playCount: v.playCount,
+    publisher: v.publisher && v.publisher.name || '',
+  }));
+  const uploadsDir = path.join(__dirname, 'media', 'uploads');
+  let uploads = [];
+  try { uploads = fs.readdirSync(uploadsDir).map((f) => ({ name: f })); } catch {}
+  return {
+    localVideos: records,
+    localVideoCount: records.length,
+    uploadsCount: uploads.length,
+    uploads: uploads.slice(0, 100),
+    mediaNote: '线上真实短视频/短剧由官方接口代理，不落本地，后台只读展示本地测试内容与上传统计。',
+    modules: adminModulesView(),
+    stats: adminFeatureStats(),
+    products: adminProductsView(),
+    tasks: adminTasksView(),
+    paymentChannels: adminPaymentChannelsView(),
+    capabilities: {
+      im: { mode: 'local', officialAvailable: true, note: '当前本地占位；官方 IM 只能提供单一官方账号 IM token，暂不能为每个业务用户签发独立 token。' },
+      live: { source: 'official_proxy', note: 'POST /api/app/live/* 代理官方接口，支持模块/主播列表/观看/推荐。' },
+      ai: { source: 'official_proxy', note: 'AI 模块列表与工具走官方代理与本地权益控制。' },
+      ads: { enabled: false, note: '已按要求关闭广告模块，/api/app/ads/* 固定返回空。' },
+    },
+  };
+}
+
 async function handleAdminApi(request, response, pathname, searchParams) {
   const method = request.method || 'GET';
   const isRead = method === 'GET' || method === 'HEAD';
@@ -2994,6 +3239,16 @@ async function handleAdminApi(request, response, pathname, searchParams) {
       return;
     }
 
+    if (pathname === '/api/admin/payment-channels') {
+      sendAdminJson(request, response, 200, { success: true, data: adminPaymentChannelsView() });
+      return;
+    }
+
+    if (pathname === '/api/admin/modules') {
+      sendAdminJson(request, response, 200, { success: true, data: { modules: adminModulesView(), stats: adminFeatureStats(), products: adminProductsView(), tasks: adminTasksView() } });
+      return;
+    }
+
     if (pathname === '/api/admin/orders') {
       const keyword = String(searchParams.get('keyword') || '').trim().toLowerCase();
       const { page, pageSize } = adminParsePage(searchParams, 20);
@@ -3059,15 +3314,7 @@ async function handleAdminApi(request, response, pathname, searchParams) {
     }
 
     if (pathname === '/api/admin/content') {
-      const records = (Array.isArray(HOME_VIDEOS) ? HOME_VIDEOS : []).map((v) => ({
-        id: v.id, title: v.title, playTime: v.playTime, status: v.status,
-        sourceURL: v.sourceURL, cover: v.cover, playCount: v.playCount,
-        publisher: v.publisher && v.publisher.name || '',
-      }));
-      const uploadsDir = path.join(__dirname, 'media', 'uploads');
-      let uploads = [];
-      try { uploads = fs.readdirSync(uploadsDir).map((f) => ({ name: f })); } catch {}
-      sendAdminJson(request, response, 200, { success: true, data: { localVideos: records, localVideoCount: records.length, uploadsCount: uploads.length, uploads: uploads.slice(0, 100), mediaNote: '线上真实短视频/短剧由官方接口代理，不落本地，后台只读展示本地测试内容与上传统计。' } });
+      sendAdminJson(request, response, 200, { success: true, data: adminContentPayload() });
       return;
     }
 
@@ -3171,6 +3418,67 @@ async function handleAdminApi(request, response, pathname, searchParams) {
       return;
     }
     sendAdminJson(request, response, 400, { success: false, msg: '不支持的操作' });
+    return;
+  }
+
+  if (pathname === '/api/admin/payment-channel/save') {
+    const key = normalizePayChannelKey(payload.key);
+    if (!PAY_CHANNEL_KEYS.includes(key)) { sendAdminJson(request, response, 400, { success: false, msg: '支付通道 key 无效，仅支持 alipay / wechat / usdt' }); return; }
+    const settings = adminEnsureSettings();
+    const current = settings.paymentChannels[key];
+    const next = { ...current, key };
+    if (payload.enabled !== undefined) next.enabled = Boolean(payload.enabled);
+    if (payload.mode !== undefined) {
+      const mode = String(payload.mode || '').trim();
+      if (!['mock', 'external', 'disabled'].includes(mode)) { sendAdminJson(request, response, 400, { success: false, msg: 'mode 仅支持 mock / external / disabled' }); return; }
+      next.mode = mode;
+    }
+    const textFields = ['name', 'appId', 'merchantId', 'gateway', 'privateKey', 'publicKey', 'checkoutUrl', 'notifyUrl', 'returnUrl', 'callbackSecret', 'remark', 'mchId', 'apiV3Key', 'certSerial', 'network', 'address', 'apiKey', 'rate'];
+    for (const field of textFields) {
+      if (payload[field] !== undefined) {
+        const limit = field === 'privateKey' || field === 'publicKey' || field === 'apiV3Key' ? 8192 : 512;
+        next[field] = String(payload[field] === null ? '' : payload[field]).trim().slice(0, limit);
+      }
+    }
+    if (!String(next.name || '').trim()) next.name = PAY_CHANNEL_DEFAULTS[key].name;
+    next.updatedAt = new Date().toISOString();
+    settings.paymentChannels[key] = next;
+    adminRecordAudit('paymentChannel.save', key, { enabled: next.enabled, mode: next.mode, name: next.name, checkoutConfigured: Boolean(next.checkoutUrl), secretConfigured: Boolean(next.callbackSecret) }, auth.user);
+    saveAppState();
+    sendAdminJson(request, response, 200, { success: true, msg: '支付通道已保存', data: adminPaymentChannelsView() });
+    return;
+  }
+
+  if (pathname === '/api/admin/module/save') {
+    const key = String(payload.key || '').trim();
+    if (!Object.prototype.hasOwnProperty.call(ADMIN_MODULE_DEFAULTS, key)) { sendAdminJson(request, response, 400, { success: false, msg: '模块不存在' }); return; }
+    const settings = adminEnsureSettings();
+    const current = settings.modules[key];
+    const def = ADMIN_MODULE_DEFAULTS[key];
+    if (payload.enabled !== undefined) current.enabled = Boolean(payload.enabled);
+    if (payload.title !== undefined) current.title = String(payload.title || def.title).trim().slice(0, 64) || def.title;
+    if (payload.desc !== undefined) current.desc = String(payload.desc || def.desc).trim().slice(0, 200) || def.desc;
+    current.updatedAt = new Date().toISOString();
+    settings.modules[key] = current;
+    adminRecordAudit('module.save', key, { enabled: current.enabled, title: current.title }, auth.user);
+    saveAppState();
+    sendAdminJson(request, response, 200, { success: true, msg: '模块配置已保存', data: adminModulesView() });
+    return;
+  }
+
+  if (pathname === '/api/admin/order/settle') {
+    const orderId = String(payload.orderId || payload.id || '').trim();
+    if (!orderId) { sendAdminJson(request, response, 400, { success: false, msg: '缺少订单号' }); return; }
+    const found = findOrderById(orderId);
+    if (!found) { sendAdminJson(request, response, 404, { success: false, msg: '订单不存在' }); return; }
+    const channel = normalizePayChannelKey(payload.channel) || normalizePayChannelKey(found.order.payChannel) || 'manual';
+    const settled = settlePendingOrder(orderId, { channel, paidAmount: found.order.money });
+    if (!settled.ok) { sendAdminJson(request, response, 409, { success: false, msg: settled.msg || '订单状态异常' }); return; }
+    if (!settled.alreadyPaid) {
+      adminRecordAudit('order.settle', orderId, { uid: found.user.uid, money: found.order.money, channel }, auth.user);
+      saveAppState();
+    }
+    sendAdminJson(request, response, 200, { success: true, msg: settled.alreadyPaid ? '订单已支付，无需重复处理' : '订单已标记为已支付', data: found.order });
     return;
   }
 
@@ -3434,7 +3742,9 @@ function createHttpServer() {
         sendJson(request, response, 405, { code: 4050, msg: 'method not allowed', data: null });
         return;
       }
-      const secret = String(process.env.HG_PAY_CALLBACK_SECRET || '');
+      const callbackChannel = normalizePayChannelKey(payCallbackMatch[1]) || String(payCallbackMatch[1] || '').toLowerCase();
+      const callbackChannelCfg = adminEnsureSettings().paymentChannels[callbackChannel] || null;
+      const secret = String((callbackChannelCfg && callbackChannelCfg.callbackSecret) || process.env.HG_PAY_CALLBACK_SECRET || '');
       const signature = String(request.headers['x-pay-signature'] || request.headers['x-signature'] || '').trim().toLowerCase();
       if (!secret || !signature) {
         request.resume();
@@ -3461,7 +3771,7 @@ function createHttpServer() {
         }
         const paidAmount = payload.money !== undefined ? Number(payload.money) : (payload.amount !== undefined ? Number(payload.amount) : undefined);
         const settled = settlePendingOrder(orderId, {
-          channel: payCallbackMatch[1],
+          channel: callbackChannel,
           paidAmount: Number.isFinite(paidAmount) ? paidAmount : undefined,
           transactionId: payload.transactionId || payload.tradeNo || payload.trade_no || '',
         });
@@ -3492,7 +3802,7 @@ function createHttpServer() {
         return;
       }
       // Signed mock callback: verify token, then settle idempotently before rendering success page.
-      const settled = settlePendingOrder(orderId, { channel: 'mock', paidAmount: found.order.money });
+      const settled = settlePendingOrder(orderId, { channel: normalizePayChannelKey(found.order.payChannel) || found.order.payChannel || 'mock', paidAmount: found.order.money });
       if (!settled.ok) {
         sendJson(request, response, 409, { code: settled.code || 4090, msg: settled.msg || '订单状态异常', data: null });
         return;
@@ -4311,6 +4621,7 @@ function createHttpServer() {
           const isPresale = Number(vipProduct.productType) === 21 || vipProduct.productID === PRESALE_PRODUCT_ID;
           if (isPresale) {
             const order = createPendingOrder(uid, {
+              payChannel: choosePayChannelKey(body),
               type: 'presale',
               productId: vipProduct.productID,
               productName: vipProduct.productName || vipProduct.newName || '预售卡',
@@ -4329,6 +4640,7 @@ function createHttpServer() {
             return;
           }
           const order = createPendingOrder(uid, {
+              payChannel: choosePayChannelKey(body),
             type: 'vip',
             productId: vipProduct.productID,
             productName: vipProduct.productName || vipProduct.newName || 'VIP会员',
@@ -4357,6 +4669,7 @@ function createHttpServer() {
         }
         const coins = Number(pkg.amount || 0) + Number(pkg.giveGold || 0) + Number(pkg.giveFruitCoin || 0);
         const order = createPendingOrder(uid, {
+              payChannel: choosePayChannelKey(body),
           type: 'recharge',
           packageId: pkg.id,
           packageName: pkg.typeName,
@@ -5258,6 +5571,7 @@ function createHttpServer() {
         if (isPresaleBuy) {
           const presaleProduct = productID ? findVipProduct(productID) : null;
           const order = createPendingOrder(uid, {
+              payChannel: choosePayChannelKey(body),
             type: 'presale',
             productId: productID || PRESALE_PRODUCT_ID,
             productName: (presaleProduct && (presaleProduct.productName || presaleProduct.newName)) || '预售卡',
@@ -5279,6 +5593,7 @@ function createHttpServer() {
         const vipProduct = productID ? findVipProduct(productID) : null;
         if (vipProduct && Number(vipProduct.productType) === 0) {
           const order = createPendingOrder(uid, {
+              payChannel: choosePayChannelKey(body),
             type: 'vip',
             productId: vipProduct.productID,
             productName: vipProduct.productName || vipProduct.newName || 'VIP会员',

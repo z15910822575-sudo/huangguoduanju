@@ -4,6 +4,15 @@
 
 ## 最近更新
 
+### 2027-01-03：后台管理系统全功能对接与三种支付通道预留
+
+- 后台接口扩展：`/api/admin/content` 保持原 `localVideos/uploads` 字段兼容，并新增返回 `modules/stats/products/tasks/paymentChannels/capabilities`；新增 `GET /api/admin/payment-channels`（三通道配置、订单统计、模式说明与回调说明）、`GET /api/admin/modules`（模块配置+功能统计+商品+任务）；新增 `POST /api/admin/module/save` 保存模块开关/标题、`POST /api/admin/order/settle` 后台手动确认订单支付并写审计日志。
+- 三种支付通道：预留 `alipay`（支付宝）、`wechat`（微信支付）、`usdt` 三个支付通道，默认均为 `mock` 模式、开启状态，不影响现有支付流程；`POST /api/admin/payment-channel/save` 可保存启用状态、运行模式（`mock` / `external` / `disabled`）、显示名称、外部收银台 `checkoutUrl` 模板、各通道参数与 `callbackSecret` 密钥。
+- 下单与回调：`createPendingOrder` 记录 `payChannel/payChannelName/payChannelMode`；`/api/app/mine/recharge`、`/api/app/mine/topay`、`/api/app/product/buy` 支持从 body 的 `payChannel/channel/payMethod/payWay/payment/payType` 选择通道（自动跳过停用通道并回退首个可用通道）。`orderPayUrl` 在 `mock` 模式返回本地 `/pay/mock/<orderId>?t=...&channel=<key>`，在 `external` 模式替换 `checkoutUrl` 模板中的 `{orderId}/{orderNo}/{money}/{amount}/{uid}` 后跳转；`disabled` 不生成支付地址。`/api/pay/callback/:channel` 优先使用通道配置的 `callbackSecret`，未配置时回退 `HG_PAY_CALLBACK_SECRET`，channel 归一化为 `alipay/wechat/usdt`。
+- 后台页面：`admin.html` 新增「支付通道」页签（三通道配置表单、统计、保存），「内容与系统」改为「功能与内容」页签（模块开关/标题、会员套餐、充值套餐、系统能力状态、每日/新手任务、签到奖励、本地测试视频与上传统计）；订单管理新增支付通道列与待支付订单「确认支付」按钮（调用 `/api/admin/order/settle`）。
+- 保持不变：广告模块保持关闭；会员/短剧卡/试看/混合 CDN 播放与鉴权逻辑未改动；官方凭据仍只来自 systemd 环境变量或私有配置，不写入代码和 Git。
+- 验证：`node --check server.js` 与 `admin.html` 内联脚本语法检查通过；线上 `hg-drama-api` 重启后 `active`，管理员登录及 `/api/admin/overview`、`/api/admin/payment-channels`、`/api/admin/modules`、`/api/admin/content`、`/api/admin/orders` 均返回 200（14 个模块、6 个会员套餐、4 个充值套餐、每日任务 6、新手任务 4）；保存支付宝/模块配置成功；USDT 切到 `external` 测试 `topay` 返回自定义模板 URL，随后恢复三通道默认 `mock`；回调非法签名返回 401、合法签名但订单不存在返回 400，后台结算不存在订单返回 404。
+
 ### 2027-01-02：金币解锁与余额明细展示修复（`/api/app/mine/zhangdan` 对齐官方字段）
 
 - 排查结论：金币解锁本身已正常扣费。线上 `uid=2000017` 连续解锁短剧第 2～9 集均记录 `[drama-buy] ... ok full existing=false`，每集扣 28 金币并写入 `drama_watch` 流水（`coins=-28`）；余额从充值后的 1154 降至 986，`consumption=224`，`dramaUnlocks` 与 `transactions` 均已落盘。此前用户看到「余额明细都是 0 / 没花金币」是账单接口返回结构未对齐官方字段导致客户端无法正确展示。
