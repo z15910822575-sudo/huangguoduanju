@@ -2161,6 +2161,24 @@ function encryptedResponse(data) {
   };
 }
 
+// 短剧试看/播放走本地播放链路：官方 /video/play 只返回相对 m3u8 路径，客户端会直接拼到
+// /api/app/vid/m3u8/ 下并请求无票据的密钥接口。将 drama 的 policy.source 改写为本地 playback 路径。
+function rewriteDramaVideoPlayWrapper(wrapper, body) {
+  if (!wrapper || wrapper.code !== 200 || !wrapper.hash || typeof wrapper.data !== 'string') return wrapper;
+  const videoType = String((body && body.videoType) || '').trim().toLowerCase();
+  const subId = String((body && (body.subId || body.contentId)) || '').trim();
+  if (videoType !== 'drama' || !/^[A-Za-z0-9_-]{1,64}$/.test(subId)) return wrapper;
+  let payload;
+  try {
+    payload = JSON.parse(decryptHashData(wrapper.data));
+  } catch {
+    return wrapper;
+  }
+  if (!payload || typeof payload !== 'object' || !payload.policy || typeof payload.policy !== 'object') return wrapper;
+  payload.policy = { ...payload.policy, source: `v/${subId}.m3u8` };
+  return encryptedResponse(payload);
+}
+
 function sendJson(request, response, status, value) {
   const logPath = String(request.url || '').split('?')[0];
   if (logPath.startsWith('/api/app/')) console.log('[appres]', status, value && value.code, logPath);
@@ -5224,7 +5242,7 @@ function createHttpServer() {
           });
           const wrapper = await res.json();
           if (wrapper && wrapper.code === 200) {
-            sendJson(request, response, 200, wrapper);
+            sendJson(request, response, 200, rewriteDramaVideoPlayWrapper(wrapper, body));
             return;
           }
         } catch {}

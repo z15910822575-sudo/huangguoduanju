@@ -4,6 +4,13 @@
 
 ## 最近更新
 
+### 2027-01-02：非会员短剧试看加载失败修复（`/api/app/video/play` 本地化播放源）
+
+- 问题原因：非会员打开收费短剧试看时，`media_content/info` 已返回本地 `previewVideoUrl`，但客户端随后调用 `POST /api/app/video/play` 并直接使用响应里的 `policy.source`（官方相对路径 `JHA-4002/tk1/...m3u8`），拼出 `/api/app/vid/m3u8/JHA-4002/...` 并请求无票据的 `/api/app/vid/sec`，被密钥接口的 `uid/vid/mode/ticket` 校验返回 403，表现为「试看加载失败，请点击重试」。
+- 修复：新增 `rewriteDramaVideoPlayWrapper`，仅对 `videoType=drama` 且带合法 `subId/contentId` 的 `/api/app/video/play` 成功响应解密官方 data，将 `policy.source` 改写为本地播放路径 `v/<subId>.m3u8`，再用本地加密响应返回。客户端随后请求 `/api/app/vid/m3u8/v/<subId>.m3u8`，由本地播放路由按登录 token 识别 uid，并依据本地会员/短剧卡/解锁权益决定 `preview` 或 `full` 模式，生成带票据的密钥与分片地址，不再访问无票据官方路径和 `/api/app/vid/sec`。
+- 保持不变：`media_content/info` 的本地 URL 改写、密钥接口票据校验、`mode=full` 混合 CDN 直连及 `mode=preview` 本地代理分片逻辑均未改动；非 drama 或其他非 200 响应原样透传。
+- 验证：`node --check server.js` 通过；隔离实例和线上回环测试：非会员 `uid=2000017` 的 `/video/play` 返回 `policy.source=v/6ad72615da3b840efcdd9aa2.m3u8`，m3u8 返回 `200 mode=preview`（8 个预览分片、密钥 URI 带本地票据），密钥返回 200/16 字节，首分片返回 200/267904 字节；主账号 `uid=1000001` 返回 `mode=full`，m3u8/密钥/首分片均正常。手机实测日志显示客户端已请求本地 `/api/app/vid/m3u8/v/6ad72615da3b840efcdd9aa2.m3u8` 并成功播放，原 403 不再出现。
+
 ### 2026-12-31：功能闭环与接口一致性修复
 
 - 作品删除路由去重：移除 `mine/publish/delete` 前一个简化处理器，统一走带存在性、归属校验和评论级联删除的实现；删除不存在/他人作品返回失败，不再误报成功。
